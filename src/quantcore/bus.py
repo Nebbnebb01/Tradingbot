@@ -16,7 +16,6 @@ og en visning som følger loggen videre:
 
 from __future__ import annotations
 
-import fcntl
 import os
 from collections.abc import Iterator
 from pathlib import Path
@@ -24,8 +23,10 @@ from typing import Any
 
 from .clock import SYSTEM_CLOCK, Clock
 from .event import Draft, Event, InvalidEvent
+from .locking import FileLock
 
 LOG_NAME = "events.jsonl"
+LOCK_NAME = "events.lock"
 
 
 # --------------------------------------------------------------------------
@@ -53,6 +54,7 @@ class EventBus:
         self.clock = clock or SYSTEM_CLOCK
         self.durable = durable
         self._fh = open(self.path, "a+", encoding="utf-8", newline="\n")
+        self._lock = FileLock(self.dir / LOCK_NAME)
         self._seen_size = -1
         self._seen_seq = 0
         self._seen_ts = 0
@@ -62,6 +64,7 @@ class EventBus:
     def close(self) -> None:
         if not self._fh.closed:
             self._fh.close()
+        self._lock.close()
 
     def __enter__(self) -> "EventBus":
         return self
@@ -103,7 +106,7 @@ class EventBus:
                 )
         out: list[Event] = []
         fd = self._fh.fileno()
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        self._lock.acquire()
         try:
             seq, last_ts = self._tail_locked()
             lines = []
@@ -127,7 +130,7 @@ class EventBus:
             self._seen_seq = seq
             self._seen_ts = last_ts
         finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            self._lock.release()
         return out
 
     # -- løpenummer og tid --------------------------------------------------

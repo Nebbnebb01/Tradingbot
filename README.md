@@ -1,5 +1,7 @@
 # Quant Core — hendelsesbussen
 
+[![tester](https://github.com/Nebbnebb01/Tradingbot/actions/workflows/tester.yml/badge.svg)](https://github.com/Nebbnebb01/Tradingbot/actions/workflows/tester.yml)
+
 Fase 0 av [roadmapen](#roadmap): én hendelse, ett format, én klokke.
 
 Alt Quant Core viser skal kunne spores tilbake til en registrert hendelse.
@@ -134,6 +136,20 @@ Grensene for `stille` og `stoppet` står per modul i `modules.py`, fordi
 tempoet er forskjellig: Market Radar skal levere hvert sekund, REA Strategi
 Lab kan bruke en halvtime på én backtest.
 
+## Plattform
+
+Linux, macOS og **Windows**. Det siste er ikke en bonus: Quant Core kjører
+på Windows, og `fcntl` finnes ikke der. Låsen ligger derfor i `locking.py`
+bak ett grensesnitt, med `fcntl.flock` på POSIX og `msvcrt.locking` med egen
+forsøksløkke på Windows — den siste har ingen blokkerende modus som er til
+å stole på.
+
+Låsen tas på `events.lock` ved siden av loggen, ikke på loggen selv. Det gjør
+at den kan tas før loggen finnes, og at en leser aldri rører den.
+
+CI kjører hele testsuiten på ubuntu og windows, python 3.11 og 3.13, slik at
+forskjellen fanges der og ikke i drift.
+
 ## Hva som ikke er bygget
 
 Rotering av loggen. Én journal er i dag én fil. Den tåler et døgn med god
@@ -152,9 +168,10 @@ sagt: bussen er fase 0, og alt annet henger på den.
 ## Tester
 
 ```
-python -m pytest -q      # 63 tester
+python -m pytest -q      # 69 tester
 ```
 
 Samtidighetstesten starter fire ekte prosesser som skriver til samme logg.
 Tråder ville gjort testen enklere enn virkeligheten, siden de deler
-fildeskriptor.
+fildeskriptor. Låsetestene gjør det samme for `locking.py`, og kjører på
+begge plattformer.
