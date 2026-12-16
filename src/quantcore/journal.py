@@ -48,13 +48,23 @@ def read(directory: str | os.PathLike[str]) -> dict[str, Any]:
     return meta
 
 
+class WrongJournal(RuntimeError):
+    """Skriveren og journalen er ikke enige om hva slags data dette er."""
+
+
 def guard_write(directory: str | os.PathLike[str], synthetic: bool) -> None:
-    """Nekt å blande oppdiktede og ekte hendelser i samme journal."""
+    """Nekt å blande oppdiktede og ekte hendelser i samme journal.
+
+    Merket avgjør alene — ikke om loggen tilfeldigvis rakk å få innhold.
+    En tom journal merket ekte er fortsatt en ekte journal, og den første
+    oppdiktede hendelsen er nettopp den som gjør merket usant. Vil du
+    bytte merke, slett `journal.json`; det skal være en bevisst handling.
+    """
     meta = read(directory)
-    if Path(directory, "events.jsonl").exists() and meta["synthetic"] != synthetic:
+    if meta["synthetic"] != synthetic:
         har = "syntetisk" if meta["synthetic"] else "ekte"
         vil = "syntetiske" if synthetic else "ekte"
-        raise RuntimeError(
+        raise WrongJournal(
             f"{directory} er en {har} journal, og kan ikke ta imot {vil} hendelser. "
             "Bruk en annen mappe."
         )

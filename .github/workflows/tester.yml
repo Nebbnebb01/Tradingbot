@@ -1,10 +1,12 @@
 name: tester
 
 on:
+  # Push bare på main, og ellers på pull request. Med "**" kjørte alt to
+  # ganger så snart en gren hadde en PR — åtte kjøringer for fire jobber.
   push:
-    branches: ["**"]
-  pull_request:
     branches: [main]
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -44,6 +46,10 @@ jobs:
 
       - name: Bussen ende til ende
         shell: bash
+        env:
+          # Den smale tegnkodingen Windows-konsollen faktisk har. Her stoppet
+          # `stats` på en enkelt pil; nå skal den skrive ut uansett.
+          PYTHONIOENCODING: cp1252
         run: |
           quantcore demo journal-ci --timer 2
           quantcore verify journal-ci

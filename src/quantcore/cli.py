@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import os
 import random
 import sys
 import time
@@ -20,24 +21,54 @@ from pathlib import Path
 
 from . import demo as demo_mod
 from . import journal
-from .bus import EventBus, EventReader, verify
+from .bus import CorruptLog, EventBus, EventReader, verify
 from .clock import SYSTEM_CLOCK
 from .derive import live_activity, sequence, sequence_counts, stage_counters
+from .event import InvalidEvent
+from .journal import WrongJournal
+from .locking import LockTimeout
 
-DIM = "\033[2m"
-OFF = "\033[0m"
-RED = "\033[31m"
-YEL = "\033[33m"
-GRN = "\033[32m"
-CYA = "\033[36m"
 
-STATE_COL = {
-    "kjorer": GRN,
-    "stille": YEL,
-    "puls_uten_produksjon": YEL,
-    "stoppet": RED,
-    "ingen_kilde": DIM,
-}
+class F:
+    """Fargekoder, eller tomme strenger når de ikke hører hjemme."""
+
+    dim = off = red = yel = grn = cya = ""
+
+    @classmethod
+    def på(cls, ja: bool) -> None:
+        v = ("\033[2m", "\033[0m", "\033[31m", "\033[33m", "\033[32m", "\033[36m")
+        cls.dim, cls.off, cls.red, cls.yel, cls.grn, cls.cya = v if ja else ("",) * 6
+
+
+def _oppsett() -> None:
+    """Gjør utskriften trygg uansett hvor den havner.
+
+    To ting som begge bet oss på Windows: konsollen der bruker cp1252, så
+    en pil eller en tankestrek stopper hele kommandoen med
+    UnicodeEncodeError — og fargekoder som skrives til en fil eller en
+    CI-logg blir til søppel i stedet for farge.
+    """
+    for strøm in (sys.stdout, sys.stderr):
+        try:
+            strøm.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    if os.environ.get("NO_COLOR"):
+        F.på(False)
+    elif os.environ.get("FORCE_COLOR"):
+        F.på(True)
+    else:
+        F.på(bool(getattr(sys.stdout, "isatty", lambda: False)()))
+
+
+def state_col(state: str) -> str:
+    return {
+        "kjorer": F.grn,
+        "stille": F.yel,
+        "puls_uten_produksjon": F.yel,
+        "stoppet": F.red,
+        "ingen_kilde": F.dim,
+    }.get(state, "")
 
 
 def klokke(ms: int) -> str:
@@ -55,6 +86,7 @@ def cmd_init(a) -> int:
 
 def cmd_demo(a) -> int:
     journal.init(a.dir, synthetic=True, note="oppdiktede hendelser")
+    journal.guard_write(a.dir, synthetic=True)
     with EventBus(a.dir, durable=False) as bus:
         n = demo_mod.historikk(bus, timer=a.timer)
     print(f"{n} oppdiktede hendelser skrevet til {a.dir}")
@@ -64,6 +96,7 @@ def cmd_demo(a) -> int:
 
 def cmd_live(a) -> int:
     journal.init(a.dir, synthetic=True, note="oppdiktede hendelser")
+    journal.guard_write(a.dir, synthetic=True)
     rnd = random.Random()
     n = 0
     print(f"skriver oppdiktede hendelser til {a.dir} — avslutt med ctrl-c")
@@ -82,7 +115,7 @@ def cmd_tail(a) -> int:
     r = EventReader(a.dir)
     meta = journal.read(a.dir)
     if meta["synthetic"]:
-        print(f"{YEL}SYNTETISK JOURNAL — ingenting her har skjedd{OFF}")
+        print(f"{F.yel}SYNTETISK JOURNAL — ingenting her har skjedd{F.off}")
     first = r.poll()
     for e in live_activity(first, limit=a.n)[::-1]:
         _skriv(e)
@@ -102,8 +135,8 @@ def _skriv(e: dict) -> None:
     v = e["value"]
     bit = " ".join(f"{k}={v[k]}" for k in list(v)[:3])
     print(
-        f"{DIM}{e['seq']:>6}{OFF} {klokke(e['ts'])} "
-        f"{CYA}{e['label']:<17}{OFF}{e['type']:<10} {e['key']:<22} {DIM}{bit}{OFF}"
+        f"{F.dim}{e['seq']:>6}{F.off} {klokke(e['ts'])} "
+        f"{F.cya}{e['label']:<17}{F.off}{e['type']:<10} {e['key']:<22} {F.dim}{bit}{F.off}"
     )
 
 
@@ -114,7 +147,7 @@ def cmd_stats(a) -> int:
         print("tom journal — ingen hendelser")
         return 0
     now = SYSTEM_CLOCK.now_ms()
-    merke = f"{YEL}SYNTETISK{OFF}" if meta["synthetic"] else f"{GRN}EKTE{OFF}"
+    merke = f"{F.yel}SYNTETISK{F.off}" if meta["synthetic"] else f"{F.grn}EKTE{F.off}"
     print(f"{a.dir}  [{merke}]  {len(events)} hendelser  "
           f"{klokke(events[0].ts)} → {klokke(events[-1].ts)}")
     print()
@@ -123,8 +156,7 @@ def cmd_stats(a) -> int:
         rate = f"{100 * r['pass_rate']:.0f}%" if r["pass_rate"] is not None else "-"
         nadde = r["reached"] if r["reached"] is not None else "-"
         mods = "  ".join(
-            f"{STATE_COL.get(m['state'], '')}{m['label']}:{m['state']}{OFF}"
-            for m in r["modules"]
+            f"{state_col(m['state'])}{m['label']}:{m['state']}{F.off}" for m in r["modules"]
         )
         print(f"{r['label']:<13}{r['count']:>6}{nadde:>8}{rate:>7}   {mods}")
     print()
@@ -151,6 +183,7 @@ def cmd_serve(a) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _oppsett()
     p = argparse.ArgumentParser("quantcore", description="Quant Core · hendelsesbussen")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -181,7 +214,15 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--port", type=int, default=8731)
 
     a = p.parse_args(argv)
-    return a.fn(a)
+    try:
+        return a.fn(a)
+    except KeyboardInterrupt:
+        print()
+        return 130
+    except (WrongJournal, CorruptLog, InvalidEvent, LockTimeout) as feil:
+        # Feil vi selv har navngitt er beskjeder til brukeren, ikke krasj.
+        print(f"{F.red}feil{F.off}: {feil}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

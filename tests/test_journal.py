@@ -33,14 +33,28 @@ def test_demo_nekter_aa_skrive_i_ekte_journal(tmp_path):
             demo.historikk(bus, timer=0.1)
 
 
-def test_tom_ekte_journal_kan_fortsatt_vernes(tmp_path):
-    """Sperren slår først inn når journalen har hendelser i seg."""
+def test_tom_ekte_journal_er_fortsatt_en_ekte_journal(tmp_path):
+    """Merket avgjør alene — også før den første hendelsen er skrevet.
+
+    Her lå et hull: sperren spurte om loggfilen fantes, og bussen oppretter
+    den selv når den åpnes. En tom journal merket ekte kunne dermed ta imot
+    hele det oppdiktede døgnforløpet og fortsatt si «EKTE» i visningen.
+    """
     journal.init(tmp_path, synthetic=False)
-    journal.guard_write(tmp_path, synthetic=True)  # tom: ingen blanding ennå
+    with pytest.raises(journal.WrongJournal, match="ekte journal"):
+        journal.guard_write(tmp_path, synthetic=True)
     with EventBus(tmp_path, durable=False) as bus:
         bus.emit("kev", "score", "A", {})
-    with pytest.raises(RuntimeError):
+    with pytest.raises(journal.WrongJournal):
         journal.guard_write(tmp_path, synthetic=True)
+
+
+def test_syntetisk_journal_nekter_ekte_hendelser(tmp_path):
+    """Sperren går begge veier."""
+    journal.init(tmp_path, synthetic=True)
+    with pytest.raises(journal.WrongJournal, match="syntetisk journal"):
+        journal.guard_write(tmp_path, synthetic=False)
+    journal.guard_write(tmp_path, synthetic=True)  # samme merke: greit
 
 
 def test_merket_ligger_i_mappen(tmp_path):
