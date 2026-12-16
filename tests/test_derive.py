@@ -1,0 +1,200 @@
+"""De tre panelene er avledet av de samme hendelsene.
+
+Testene her er mest opptatt av at tallene stemmer mot hverandre: det som
+står i rørledningsbåndet skal kunne telles opp igjen i sekvensen, og
+sekvensen skal kunne telles opp igjen i loggen.
+"""
+
+import pytest
+
+from quantcore.bus import EventBus, EventReader
+from quantcore.clock import FrozenClock
+from quantcore.derive import (
+    live_activity,
+    module_status,
+    sequence,
+    sequence_counts,
+    stage_counters,
+    summary,
+)
+
+T0 = 1_765_000_000_000
+
+
+@pytest.fixture
+def bus(tmp_path):
+    with EventBus(tmp_path, clock=FrozenClock(T0), durable=False) as b:
+        yield b
+
+
+def hendelser(bus):
+    return EventReader(bus.dir).read_all()
+
+
+def handel(bus, key, utfall, trigger="pumpfun"):
+    """Ett helt forløp for én nøkkel, fra signal til utfall."""
+    bus.emit(trigger, "signal", key, {"kilde": trigger})
+    bus.emit("kev", "score", key, {"score": 0.7})
+    if utfall == "avvist":
+        bus.emit("entry_lab", "reject", key, {"reason": "likviditet under terskel"})
+        return
+    if utfall == "avvik":
+        bus.emit("guardian", "anomaly", key, {"reason": "ingen salgspris"})
+        return
+    bus.emit("entry_lab", "order", key, {"side": "buy", "size": 1.0})
+    bus.emit("portfolio", "fill", key, {"side": "buy", "size": 1.0, "price": 1.0})
+    if utfall == "apen":
+        return
+    pnl = 0.09 if utfall == "gevinst" else -0.04
+    bus.emit("portfolio", "fill", key, {"side": "sell", "size": 1.0, "price": 1.0 + pnl, "pnl": pnl})
+
+
+# -- sekvensen -------------------------------------------------------------
+
+@pytest.mark.parametrize("utfall", ["gevinst", "tap", "apen", "avvist", "avvik"])
+def test_hvert_utfall_leses_tilbake(bus, utfall):
+    handel(bus, "WIF/SOL", utfall)
+    (r,) = sequence(hendelser(bus))
+    assert r.outcome == utfall
+    assert r.trigger_module == "pumpfun"
+
+
+def test_apen_posisjon_lukkes_naar_salget_kommer(bus):
+    handel(bus, "WIF/SOL", "apen")
+    assert sequence(hendelser(bus))[0].outcome == "apen"
+    bus.emit("portfolio", "fill", "WIF/SOL", {"side": "sell", "size": 1.0, "pnl": 0.05})
+    r = sequence(hendelser(bus))[0]
+    assert r.outcome == "gevinst" and r.pnl == 0.05
+
+
+def test_signal_uten_utfall_staar_som_venter(bus):
+    bus.emit("market_radar", "signal", "BTC/USD", {})
+    assert sequence(hendelser(bus))[0].outcome == "venter"
+
+
+def test_foerste_utfall_gjelder(bus):
+    """Historien skrives ikke om. Et avslag etterpå endrer ikke en gevinst."""
+    handel(bus, "WIF/SOL", "gevinst")
+    bus.emit("entry_lab", "reject", "WIF/SOL", {"reason": "for sent"})
+    assert sequence(hendelser(bus))[0].outcome == "gevinst"
+
+
+def test_utfall_uten_utloeser_skjuler_ikke_hullet(bus):
+    """Mangler starten, skal baseparet vises uten utløser — ikke forsvinne."""
+    bus.emit("portfolio", "fill", "MEW/SOL", {"side": "sell", "pnl": 0.1})
+    (r,) = sequence(hendelser(bus))
+    assert r.outcome == "gevinst" and r.trigger_module == ""
+
+
+def test_behandling_lukker_ingenting_men_noteres(bus):
+    bus.emit("pumpfun", "signal", "WIF/SOL", {})
+    bus.emit("kev", "score", "WIF/SOL", {"score": 0.6})
+    bus.emit("qwen", "score", "WIF/SOL", {"score": 0.4})
+    (r,) = sequence(hendelser(bus))
+    assert r.outcome == "venter"
+    assert r.touched_by == ["pumpfun", "kev", "qwen"]
+
+
+def test_tellingen_gaar_opp(bus):
+    plan = ["gevinst"] * 5 + ["tap"] * 3 + ["apen"] * 2 + ["avvik"] + ["avvist"] * 9
+    for i, u in enumerate(plan):
+        handel(bus, f"P{i}/SOL", u)
+    c = sequence_counts(sequence(hendelser(bus)))
+    assert c == {"gevinst": 5, "tap": 3, "apen": 2, "avvik": 1, "avvist": 9, "venter": 0}
+    assert sum(c.values()) == len(plan)
+
+
+# -- rørledningsbåndet -----------------------------------------------------
+
+def test_trinnene_teller_distinkte_noekler_ikke_hendelser(bus):
+    bus.emit("pumpfun", "signal", "A/SOL", {})
+    bus.emit("pumpfun", "signal", "A/SOL", {})   # samme nøkkel igjen
+    bus.emit("pumpfun", "signal", "B/SOL", {})
+    rader = {r["stage"]: r for r in stage_counters(hendelser(bus), T0 + 1000)}
+    assert rader["oppdagelse"]["count"] == 2
+
+
+def test_trinnene_smalner_av(bus):
+    for i in range(10):
+        handel(bus, f"P{i}/SOL", "avvist" if i >= 4 else "gevinst")
+    rader = {r["stage"]: r for r in stage_counters(hendelser(bus), T0 + 1000)}
+    assert rader["data_inn"]["count"] == 0        # ingen signaler fra Market Radar
+    assert rader["oppdagelse"]["count"] == 10
+    assert rader["analyse"]["count"] == 10
+    assert rader["beslutning"]["count"] == 4
+    assert rader["utforelse"]["count"] == 4
+    # trakten smalner på «nådde hit eller lenger», ikke på «observert her»
+    assert [rader[s]["reached"] for s in
+            ("data_inn", "oppdagelse", "analyse", "beslutning", "utforelse")] == [10, 10, 10, 4, 4]
+    assert rader["beslutning"]["pass_rate"] == pytest.approx(0.4)
+    assert rader["laering"]["reached"] is None
+
+
+def test_parallelle_inntak_gir_ikke_rate_over_hundre(bus):
+    """Market Radar og Pump.fun mater hvert sitt trinn. Begge er inngang."""
+    for i in range(6):
+        handel(bus, f"R{i}/SOL", "avvist", trigger="market_radar")
+    for i in range(4):
+        handel(bus, f"P{i}/SOL", "avvist", trigger="pumpfun")
+    rader = {r["stage"]: r for r in stage_counters(hendelser(bus), T0 + 1000)}
+    assert rader["data_inn"]["count"] == 6
+    assert rader["oppdagelse"]["count"] == 4
+    assert rader["data_inn"]["reached"] == 10      # alle ti er i systemet
+    assert rader["oppdagelse"]["reached"] == 10    # alle ti nådde minst hit
+    assert rader["analyse"]["pass_rate"] == pytest.approx(1.0)
+    assert rader["beslutning"]["reached"] == 0
+
+
+# -- modultilstand ---------------------------------------------------------
+
+def test_modul_uten_hendelser_har_ingen_kilde(bus):
+    bus.emit("kev", "score", "A/SOL", {"score": 1})
+    st = {m["module"]: m for m in module_status(hendelser(bus), T0 + 1000)}
+    assert st["kev"]["state"] == "kjorer"
+    assert st["rea_lab"]["state"] == "ingen_kilde"
+    assert st["rea_lab"]["age_s"] is None
+
+
+def test_puls_uten_produksjon_er_ikke_frisk(bus):
+    """Den vanskeligste feilen: prosessen lever, men produserer ingenting."""
+    bus.emit("sentiment", "signal", "marked", {"score": 0.1})
+    bus.clock.advance(60_000)          # ett minutt uten å produsere noe
+    for _ in range(5):
+        bus.emit("sentiment", "heartbeat", "marked", {})
+    ev = hendelser(bus)
+    st = {m["module"]: m for m in module_status(ev, ev[-1].ts + 1000)}
+    assert st["sentiment"]["state"] == "puls_uten_produksjon"
+    # pulsen er fersk, men det modulen sist produserte er et minutt gammelt
+    assert st["sentiment"]["age_s"] < 2
+    assert st["sentiment"]["last_produced_s"] > 60
+
+
+def test_stille_og_stoppet_har_hver_sin_grense(bus):
+    bus.emit("market_radar", "signal", "BTC/USD", {})   # quiet 30 s, dead 300 s
+    ev = hendelser(bus)
+    ts = ev[-1].ts
+    s = lambda d: {m["module"]: m for m in module_status(ev, ts + d * 1000)}
+    assert s(5)["market_radar"]["state"] == "kjorer"
+    assert s(60)["market_radar"]["state"] == "stille"
+    assert s(600)["market_radar"]["state"] == "stoppet"
+
+
+# -- loggen som liste ------------------------------------------------------
+
+def test_live_activity_er_nyeste_foerst(bus):
+    for i in range(10):
+        bus.emit("kev", "score", f"K{i}", {"score": i})
+    rader = live_activity(hendelser(bus), limit=4)
+    assert [r["seq"] for r in rader] == [10, 9, 8, 7]
+    assert rader[0]["label"] == "Kev"
+
+
+def test_summary_henger_sammen(bus):
+    for i in range(6):
+        handel(bus, f"P{i}/SOL", "gevinst" if i % 2 else "avvist")
+    ev = hendelser(bus)
+    s = summary(ev, T0 + 10_000)
+    assert s["events"] == len(ev)
+    assert sum(s["counts"].values()) == len(s["sequence"])
+    stages = {r["stage"]: r for r in s["stages"]}
+    assert stages["data_inn"]["reached"] == len(s["sequence"])

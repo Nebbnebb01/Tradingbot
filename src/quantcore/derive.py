@@ -1,0 +1,335 @@
+"""Avledninger.
+
+Tre paneler, én kilde. Live activity er loggen som liste, sekvensen er
+loggen som form, rørledningsbåndet er loggen som telleverk. Ingen av dem
+har en egen database, og ingen av dem kan vise et tall som ikke står i
+loggen.
+
+Alle funksjonene her tar hendelser og gir data. Ingen av dem skriver, og
+ingen av dem leser klokken på egen hånd — ``now_ms`` sendes inn, så en
+visning kan regnes ut på nytt for et tidspunkt som har vært.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass, field
+from typing import Any, Iterable
+
+from .event import Event
+from .modules import (
+    FUNNEL_STAGES,
+    MODULES,
+    STAGE_LABELS,
+    STAGES,
+    TRIGGER_MODULES,
+    label_of,
+    stage_of,
+)
+
+# --------------------------------------------------------------------------
+# 1 · loggen som liste
+# --------------------------------------------------------------------------
+
+def live_activity(events: Iterable[Event], limit: int = 40) -> list[dict[str, Any]]:
+    """Siste hendelser, nyeste først, klare til å skrives ut."""
+    rows = [
+        {
+            "seq": e.seq,
+            "ts": e.ts,
+            "module": e.module,
+            "label": label_of(e.module),
+            "type": e.type,
+            "key": e.key,
+            "value": e.value,
+        }
+        for e in events
+    ]
+    rows.sort(key=lambda r: r["seq"], reverse=True)
+    return rows[:limit]
+
+
+# --------------------------------------------------------------------------
+# 2 · loggen som form
+# --------------------------------------------------------------------------
+
+#: Utfallene et basepar kan få. ``venter`` betyr at det ennå ikke er avgjort —
+#: det er ikke et utfall, og skal tegnes som et ufullstendig trinn.
+OUTCOMES = ("gevinst", "tap", "apen", "avvik", "avvist", "venter")
+
+
+@dataclass
+class Rung:
+    """Ett basepar: én utløser til venstre, ett utfall til høyre."""
+
+    key: str
+    trigger_module: str = ""
+    trigger_ts: int = 0
+    trigger_seq: int = 0
+    outcome: str = "venter"
+    outcome_ts: int = 0
+    outcome_seq: int = 0
+    pnl: float | None = None
+    reason: str = ""
+    touched_by: list[str] = field(default_factory=list)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "key": self.key,
+            "trigger": self.trigger_module,
+            "trigger_ts": self.trigger_ts,
+            "outcome": self.outcome,
+            "outcome_ts": self.outcome_ts,
+            "pnl": self.pnl,
+            "reason": self.reason,
+            "touched_by": self.touched_by,
+        }
+
+
+def sequence(events: Iterable[Event]) -> list[Rung]:
+    """Baseparene i rekkefølge, eldst først.
+
+    Et basepar oppstår når en utløsermodul melder ``signal``. Det lukkes av
+    det første utfallet som kommer: et salg med resultat, et avslag, et
+    avvik. Et kjøp uten salg står som åpent. Hendelser som bare behandler
+    nøkkelen — score, ordre — lukker ingenting, men noteres i ``touched_by``,
+    så det er mulig å se hvem som faktisk var innom.
+    """
+    evs = sorted(events, key=lambda x: x.seq)
+
+    # En nøkkel blir et basepar hvis den ble utløst av en kildemodul, eller
+    # hvis den fikk et utfall. En nøkkel som bare bærer måletall — BTC-barer,
+    # valideringstap, profittfaktor — er ikke en handel og hører ikke hjemme
+    # i sekvensen.
+    handel: set[str] = set()
+    for e in evs:
+        if (e.type == "signal" and e.module in TRIGGER_MODULES) or e.type in (
+            "fill",
+            "reject",
+            "anomaly",
+            "order",
+        ):
+            handel.add(e.key)
+
+    rungs: dict[str, Rung] = {}
+    order: list[str] = []
+
+    for e in evs:
+        if e.key not in handel:
+            continue
+        r = rungs.get(e.key)
+        if r is None:
+            # Bare en utløsermodul kan åpne et basepar. Kommer et utfall for
+            # en nøkkel vi aldri så starten på, lager vi likevel baseparet —
+            # men uten utløser, så hullet blir synlig i stedet for å forsvinne.
+            r = Rung(key=e.key)
+            rungs[e.key] = r
+            order.append(e.key)
+
+        if e.module not in r.touched_by:
+            r.touched_by.append(e.module)
+
+        if e.type == "signal" and not r.trigger_module and e.module in TRIGGER_MODULES:
+            r.trigger_module = e.module
+            r.trigger_ts = e.ts
+            r.trigger_seq = e.seq
+            continue
+
+        if r.outcome != "venter":
+            continue  # første utfall gjelder; senere hendelser endrer ikke historien
+
+        if e.type == "reject":
+            r.outcome = "avvist"
+            r.outcome_ts, r.outcome_seq = e.ts, e.seq
+            r.reason = str(e.value.get("reason", ""))
+        elif e.type == "anomaly":
+            r.outcome = "avvik"
+            r.outcome_ts, r.outcome_seq = e.ts, e.seq
+            r.reason = str(e.value.get("reason", ""))
+        elif e.type == "fill":
+            side = e.value.get("side")
+            if side == "sell":
+                pnl = e.value.get("pnl")
+                r.pnl = float(pnl) if pnl is not None else None
+                r.outcome = "gevinst" if (r.pnl or 0) > 0 else "tap"
+                r.outcome_ts, r.outcome_seq = e.ts, e.seq
+            elif side == "buy":
+                r.outcome = "apen"
+                r.outcome_ts, r.outcome_seq = e.ts, e.seq
+
+    # et kjøp som senere får salg: fanges fordi 'apen' ikke er endelig
+    for e in evs:
+        r = rungs.get(e.key)
+        if r and r.outcome == "apen" and e.type == "fill" and e.value.get("side") == "sell":
+            pnl = e.value.get("pnl")
+            r.pnl = float(pnl) if pnl is not None else None
+            r.outcome = "gevinst" if (r.pnl or 0) > 0 else "tap"
+            r.outcome_ts, r.outcome_seq = e.ts, e.seq
+
+    return [rungs[k] for k in order]
+
+
+def sequence_counts(rungs: Iterable[Rung]) -> dict[str, int]:
+    out = {o: 0 for o in OUTCOMES}
+    for r in rungs:
+        out[r.outcome] += 1
+    return out
+
+
+# --------------------------------------------------------------------------
+# 3 · loggen som telleverk
+# --------------------------------------------------------------------------
+
+#: Hva som teller som «passert» i hvert trinn. Tallene i rørledningsbåndet er
+#: antall distinkte nøkler, ikke antall hendelser — ellers ville en modul som
+#: skriver mye om det samme sett travlere ut enn den er.
+STAGE_RULE = {
+    "data_inn": lambda e: e.type == "signal",
+    "oppdagelse": lambda e: e.type == "signal",
+    "analyse": lambda e: e.type == "score",
+    "beslutning": lambda e: e.type == "order",
+    "utforelse": lambda e: e.type == "fill",
+    "laering": lambda e: e.type in ("metric", "score"),
+}
+
+
+def stage_counters(events: Iterable[Event], now_ms: int) -> list[dict[str, Any]]:
+    """Rørledningsbåndet.
+
+    To tall per trinn, fordi ett ikke holder:
+
+    ``count``   nøkler observert akkurat på dette trinnet. Dette viser hvor
+                inntaket skjer — Market Radar og Pump.fun mater to ulike
+                trinn, og summen av de to er inngangen til systemet.
+    ``reached`` nøkler som nådde dette trinnet eller lenger. Dette er tallet
+                som smalner av, og som gjør en flaskehals synlig.
+
+    Uten skillet blir passeringsraten meningsløs: trinn to kan inneholde
+    nøkler trinn én aldri så, og raten passerer hundre prosent.
+    """
+    keys: dict[str, set[str]] = {s: set() for s in STAGES}
+    per_module: dict[str, dict[str, Any]] = {}
+
+    for e in events:
+        st = stage_of(e.module)
+        if st is None:
+            continue
+        if STAGE_RULE[st](e):
+            keys[st].add(e.key)
+        m = per_module.setdefault(
+            e.module, {"last_ts": 0, "count": 0, "last_type": ""}
+        )
+        m["count"] += 1
+        if e.ts >= m["last_ts"]:
+            m["last_ts"] = e.ts
+            m["last_type"] = e.type
+
+    reached: dict[str, int] = {}
+    for i, st in enumerate(FUNNEL_STAGES):
+        videre: set[str] = set()
+        for later in FUNNEL_STAGES[i:]:
+            videre |= keys[later]
+        reached[st] = len(videre)
+
+    rows = []
+    prev = None
+    for st in STAGES:
+        n = len(keys[st])
+        r = reached.get(st)
+        rows.append(
+            {
+                "stage": st,
+                "label": STAGE_LABELS[st],
+                "count": n,
+                "reached": r,
+                "pass_rate": (r / prev) if (r is not None and prev) else None,
+                "modules": [
+                    module_status_one(name, per_module.get(name), now_ms)
+                    for name, mod in MODULES.items()
+                    if mod.stage == st
+                ],
+            }
+        )
+        if r is not None:
+            prev = r
+    return rows
+
+
+# --------------------------------------------------------------------------
+# modultilstand — puls og sist produsert er to forskjellige ting
+# --------------------------------------------------------------------------
+
+def module_status_one(
+    name: str, seen: dict[str, Any] | None, now_ms: int
+) -> dict[str, Any]:
+    """Tilstanden til én modul.
+
+    Merk skillet: ``heartbeat`` viser at prosessen lever, alle andre typer
+    viser at den faktisk produserte noe. En modul som bare sender puls er
+    ikke frisk — den er stille, og det er den feilen som er vanskeligst å se
+    uten begge feltene.
+    """
+    mod = MODULES.get(name)
+    if mod is None:
+        return {"module": name, "label": name, "state": "ukjent"}
+    if not seen or not seen["last_ts"]:
+        return {
+            "module": name,
+            "label": mod.label,
+            "state": "ingen_kilde",
+            "age_s": None,
+            "last_type": None,
+            "count": 0,
+        }
+    age = max(0.0, (now_ms - seen["last_ts"]) / 1000.0)
+    if age > mod.dead_s:
+        state = "stoppet"
+    elif age > mod.quiet_s:
+        state = "stille"
+    elif seen["last_type"] == "heartbeat":
+        state = "puls_uten_produksjon"
+    else:
+        state = "kjorer"
+    return {
+        "module": name,
+        "label": mod.label,
+        "state": state,
+        "age_s": round(age, 1),
+        "last_type": seen["last_type"],
+        "count": seen["count"],
+    }
+
+
+def module_status(events: Iterable[Event], now_ms: int) -> list[dict[str, Any]]:
+    """Tilstanden til alle kjente moduler, også de som aldri har sagt noe."""
+    seen: dict[str, dict[str, Any]] = {}
+    produced: dict[str, int] = defaultdict(int)
+    for e in events:
+        m = seen.setdefault(e.module, {"last_ts": 0, "count": 0, "last_type": ""})
+        m["count"] += 1
+        if e.ts >= m["last_ts"]:
+            m["last_ts"] = e.ts
+            m["last_type"] = e.type
+        if e.type != "heartbeat":
+            produced[e.module] = max(produced[e.module], e.ts)
+    rows = [module_status_one(n, seen.get(n), now_ms) for n in MODULES]
+    for r in rows:
+        p = produced.get(r["module"], 0)
+        r["last_produced_s"] = round((now_ms - p) / 1000.0, 1) if p else None
+    return rows
+
+
+def summary(events: list[Event], now_ms: int) -> dict[str, Any]:
+    """Alt de tre panelene trenger, i ett oppslag."""
+    rungs = sequence(events)
+    return {
+        "now": now_ms,
+        "events": len(events),
+        "first_ts": events[0].ts if events else None,
+        "last_ts": events[-1].ts if events else None,
+        "live": live_activity(events, 40),
+        "sequence": [r.as_dict() for r in rungs],
+        "counts": sequence_counts(rungs),
+        "stages": stage_counters(events, now_ms),
+        "modules": module_status(events, now_ms),
+    }
