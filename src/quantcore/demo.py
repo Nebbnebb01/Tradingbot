@@ -78,7 +78,10 @@ def historikk(
             legg(ts, "sentiment", "metric", "marked",
                  {"name": "stemning", "v": round(rnd.uniform(-1, 1), 2)})
         else:
-            legg(ts, "sentiment", "heartbeat", "marked", {})
+            # Pulsen bærer modulens egne ord om hva den holder på med. En
+            # modul som ikke har noe å melde, skal kunne melde nettopp det.
+            legg(ts, "sentiment", "heartbeat", "marked",
+                 {"status": "ingen overskrifter"})
 
     # -- Pump.fun tier i fjorten minutter ---------------------------------
     hull = (start + int(span * 0.45), start + int(span * 0.45) + 14 * 60_000)
@@ -145,9 +148,18 @@ def historikk(
         # salget må falle innenfor vinduet, ellers forskyves hele
         # modulbildet av noen få handler som henger igjen etter slutt
         selg = min(slutt - 1000, ts + 4200 + rnd.randint(40_000, 900_000))
+        # Hvorfor handelen ble avsluttet hører til i selve hendelsen. Uten
+        # den må den som leser loggen gjette, og da gjetter alle forskjellig.
+        sluttgrunn = (
+            "stop" if pnl <= -0.5
+            else "take_profit" if pnl > 0
+            else rnd.choice(["stop", "stalled", "timeout"])
+        )
         legg(selg, "portfolio", "fill", key,
-             {"side": "sell", "size": 0.42, "price": round(pris * (1 + pnl), 4), "pnl": pnl})
-        legg(ts + 4600, "exit_lab", "order", key, {"side": "sell", "size": 0.42})
+             {"side": "sell", "size": 0.42, "price": round(pris * (1 + pnl), 4),
+              "pnl": pnl, "reason": sluttgrunn})
+        legg(ts + 4600, "exit_lab", "order", key,
+             {"side": "sell", "size": 0.42, "reason": sluttgrunn})
 
     # -- læring ------------------------------------------------------------
     for e in range(1, 15):
@@ -181,6 +193,7 @@ def steg(bus: EventBus, rnd: random.Random) -> int:
     if rnd.random() < 0.6:
         pnl = round(rnd.uniform(-0.08, 0.12), 4)
         bus.emit("portfolio", "fill", key,
-                 {"side": "sell", "size": 0.42, "price": 1 + pnl, "pnl": pnl})
+                 {"side": "sell", "size": 0.42, "price": 1 + pnl, "pnl": pnl,
+                  "reason": "take_profit" if pnl > 0 else "stop"})
         return 7
     return 6

@@ -26,6 +26,7 @@ from .clock import SYSTEM_CLOCK
 from .derive import (
     coverage,
     live_activity,
+    merker,
     realized,
     sequence,
     sequence_counts,
@@ -124,26 +125,49 @@ def cmd_tail(a) -> int:
     if meta["synthetic"]:
         print(f"{F.yel}SYNTETISK JOURNAL — ingenting her har skjedd{F.off}")
     first = r.poll()
-    for e in live_activity(first, limit=a.n)[::-1]:
+    sett = list(first)
+    for e in live_activity(sett, limit=a.n, outcome_at_seq=merker(sequence(sett)))[::-1]:
         _skriv(e)
     if not a.follow:
         return 0
     try:
         while True:
-            for e in live_activity(r.poll(), limit=500)[::-1]:
-                _skriv(e)
+            nye = r.poll()
+            if nye:
+                sett.extend(nye)
+                m = merker(sequence(sett))
+                for e in live_activity(nye, limit=500, outcome_at_seq=m)[::-1]:
+                    _skriv(e)
             time.sleep(0.25)
     except KeyboardInterrupt:
         pass
     return 0
 
 
+#: Utfallsmerket slik det skrives i margen.
+_MERKE = {
+    "gevinst": ("GEV", "grn"),
+    "tap": ("TAP", "red"),
+    "apen": ("ÅPEN", "cya"),
+    "avvik": ("AVVIK", "yel"),
+    "avvist": ("SILT", "dim"),
+    "avstaelse": ("AVSTÅTT", "dim"),
+    "simulert": ("SIM", "dim"),
+}
+
+
 def _skriv(e: dict) -> None:
     v = e["value"]
-    bit = " ".join(f"{k}={v[k]}" for k in list(v)[:3])
+    # Grunnen og statusen står alt i setningen.
+    felt = [k for k in v if k not in ("reason", "status")][:3]
+    bit = " ".join(f"{k}={v[k]}" for k in felt)
+    tekst = e.get("text") or f"{e['label']} {e['type']} {e['key']}"
+    ut = e.get("outcome")
+    navn, farge = _MERKE.get(ut or "", ("", "dim"))
+    merke = f"{getattr(F, farge)}{navn:>8}{F.off}" if navn else " " * 8
     print(
         f"{F.dim}{e['seq']:>6}{F.off} {klokke(e['ts'])} "
-        f"{F.cya}{e['label']:<17}{F.off}{e['type']:<10} {e['key']:<22} {F.dim}{bit}{F.off}"
+        f"{F.cya}{e['label']:<17}{F.off}{tekst:<58} {F.dim}{bit:<34}{F.off}{merke}"
     )
 
 

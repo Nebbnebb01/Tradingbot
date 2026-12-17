@@ -99,9 +99,12 @@ function drawPipe(d){
       '<div class="sub">'+(s.reached!=null?s.reached+' nådde hit eller lenger':'sidegren')+'</div>'+
       '<div class="fb"><i style="width:'+(f*100).toFixed(0)+'%"></i></div>'+
       s.modules.map(m=>{const [c,t]=SC[m.state]||['#56688a',m.state];
+        // Modulens egne ord om hva den gjør, når den sender dem. «ingen
+        // overskrifter» er en melding; en tom brikke er det ikke.
+        const sagt=m.status?'<span style="opacity:.8">· '+esc(m.status)+'</span>':'';
         return '<span class="mod" style="border-color:'+QC.rgba(c,.34)+';color:'+c+
           ';background:'+QC.rgba(c,.06)+'"><span style="width:4px;height:4px;border-radius:50%;'+
-          'background:'+c+';box-shadow:0 0 6px '+c+'"></span>'+m.label+
+          'background:'+c+';box-shadow:0 0 6px '+c+'"></span>'+m.label+sagt+
           ' <span style="opacity:.65">'+alder(m.age_s)+'</span></span>';}).join('')+
       '</div>';}).join('');
 }
@@ -209,17 +212,36 @@ function drawLog(d){
     d.events+' i journalen · siste '+rows.length;
   document.getElementById('logb').innerHTML=rows.map(r=>{
     const col=TRIG[r.module]||'#8aa0b8';
-    const v=Object.entries(r.value).slice(0,4)
-      .map(([k,x])=>k+'='+(typeof x==='number'?x:String(x))).join('  ');
+    // Feltene står fortsatt i loggen; her er de den lesbare formen.
+    // Grunnen og statusen står alt i setningen — gjentas de her, leser
+    // øyet dem to ganger og tror det er to ting.
+    const v=Object.entries(r.value).filter(([k])=>k!=='reason'&&k!=='status')
+      .slice(0,4).map(([k,x])=>k+'='+(typeof x==='number'?x:String(x))).join('  ');
     return '<tr><td style="color:#56688a;width:54px">'+r.seq+'</td>'+
       '<td style="color:#7d90a8;width:70px">'+klokke(r.ts)+'</td>'+
       '<td style="width:150px"><span class="badge" style="color:'+col+
         ';border-color:'+QC.rgba(col,.4)+';background:'+QC.rgba(col,.08)+'">'+
         r.label+'</span></td>'+
-      '<td style="color:#9fb3c8;width:90px">'+r.type+'</td>'+
-      '<td style="color:#dbeafe;width:190px">'+r.key+'</td>'+
-      '<td class="v">'+v+'</td></tr>';}).join('');
+      '<td style="color:#dbeafe">'+esc(r.text)+
+        '<span class="v" style="margin-left:10px;opacity:.45">'+esc(v)+'</span></td>'+
+      '<td style="width:78px;text-align:right">'+merke(r.outcome)+'</td></tr>';
+    }).join('');
 }
+
+/* Utfallsmerket står helt ute i margen, bare på den linjen som faktisk
+   avgjorde noe. Da kan forholdet mellom gevinst og tap leses loddrett,
+   uten å lese en eneste setning. */
+const MERKE={gevinst:'GEV',tap:'TAP',apen:'ÅPEN',avvik:'AVVIK',
+             avvist:'SILT',avstaelse:'AVSTÅTT',simulert:'SIM'};
+function merke(o){
+  if(!o||o==='venter') return '';
+  const c=OUT[o]||'#56688a';
+  return '<span class="badge" style="color:'+c+';border-color:'+QC.rgba(c,.45)+
+    ';background:'+QC.rgba(c,.10)+'">'+(MERKE[o]||o)+'</span>';
+}
+
+function esc(t){return String(t==null?'':t)
+  .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
 
 /* ---------- henting ---------- */
 async function hent(){

@@ -50,6 +50,30 @@ with EventBus("journal") as bus:
     bus.emit("kev", "score", "WIF/SOL", {"score": 0.64})
 ```
 
+### Tre felter i `value` som visningen leser
+
+`value` er fritt, men tre navn har mening. Ingen av dem er påkrevd, og
+ingen visning dikter dem opp — står de tomme, står de tomme.
+
+| felt | på hvilken type | hva det gjør |
+|---|---|---|
+| `reason` | `fill` (salg), `order`, `reject`, `anomaly` | hvorfor. `stop`, `take_profit`, `timeout`, `manual`, `stalled`, `risk` skrives om til norsk; alt annet vises som det står. |
+| `status` | hvilken som helst, oftest `heartbeat` | modulens egne ord om hva den holder på med: `"ingen overskrifter"`, `"venter på pris"`. |
+| `simulated` | `fill` | `true` betyr at dette er et regnestykke om hva som ville skjedd. Det får sitt eget utfall og kommer aldri inn i resultatet. |
+
+`reason` er den som betyr mest. Et salg uten grunn tvinger den som leser
+loggen til å gjette, og da gjetter alle forskjellig:
+
+```
+Portfolio solgte WIF/SOL · +0.0900 · gevinstmål          GEV
+Portfolio solgte MEW/SOL · -0.0570 · bevegelsen stanset  TAP
+```
+
+`status` finnes fordi en modul som ikke har noe å melde skal kunne melde
+nettopp det. «Sentiment · ingen overskrifter · 2m» sier tre ting:
+modulen lever, den har sett etter, og den fant ingenting. En tom brikke
+sier ingen av delene.
+
 ## Hvorfor tiden settes under låsen
 
 Dette er den ene tingen fase 0 må få riktig.
@@ -123,6 +147,18 @@ Læring            4       -      -   Learning Lab:stoppet  REA Strategi Lab:sto
 lenger. Skillet trengs fordi Market Radar og Pump.fun mater hvert sitt
 trinn: uten det passerer passeringsraten hundre prosent, og tallet blir
 verdiløst. Flaskehalsen er de 29 prosentene ved Beslutning.
+
+## Hvem eier posisjonen
+
+Et basepar har to moduler knyttet til seg, og de er ikke det samme:
+
+- `trigger_module` — hvem som **fant** den. En kildemodul: Pump.fun,
+  Market Radar, Scanner, BTC Live.
+- `owner` — hvem som **bestilte** den. Modulen bak `order`, eller bak
+  kjøpet hvis ordren mangler.
+
+Skillet er der for den dagen Entry Lab og Exit Lab er uenige om en
+posisjon. Da er det første spørsmålet hvem som åpnet den.
 
 ## Puls og produksjon er to forskjellige ting
 

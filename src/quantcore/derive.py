@@ -27,12 +27,82 @@ from .modules import (
     stage_of,
 )
 
+#: Trinnene der et nei er en avståelse og ikke en siling.
+DECISION_STAGES = ("beslutning", "utforelse")
+
+
 # --------------------------------------------------------------------------
 # 1 · loggen som liste
 # --------------------------------------------------------------------------
 
-def live_activity(events: Iterable[Event], limit: int = 40) -> list[dict[str, Any]]:
-    """Siste hendelser, nyeste først, klare til å skrives ut."""
+#: Hvorfor en handel ble avsluttet, i ord. Produsenten sender nøkkelordet,
+#: visningen skriver setningen — ellers blir loggen et språk til.
+SLUTTGRUNNER = {
+    "stop": "stopp",
+    "take_profit": "gevinstmål",
+    "timeout": "tid utløpt",
+    "manual": "manuelt",
+    "stalled": "bevegelsen stanset",
+    "risk": "risikogrense",
+}
+
+
+def setning(e: Event) -> str:
+    """Hendelsen som en setning: hvem gjorde hva, og hvorfor.
+
+    Feltene er der uansett — dette er bare den lesbare formen. En logg der
+    hver linje må dekodes blir ikke lest, og en logg som ikke blir lest er
+    like god som ingen logg.
+    """
+    hvem = label_of(e.module)
+    v = e.value if isinstance(e.value, dict) else {}
+    grunn = str(v.get("reason") or "")
+    grunn = SLUTTGRUNNER.get(grunn, grunn)
+    hale = f" · {grunn}" if grunn else ""
+
+    if e.type == "signal":
+        return f"{hvem} fant {e.key}"
+    if e.type == "score":
+        sc = v.get("score")
+        navn = v.get("name")
+        hva = f" {navn}" if navn else ""
+        return f"{hvem} vurderte{hva} {e.key}" + (f" til {sc}" if sc is not None else "")
+    if e.type == "order":
+        side = "kjøp" if v.get("side") == "buy" else "salg"
+        return f"{hvem} bestilte {side} av {e.key}{hale}"
+    if e.type == "fill":
+        sim = " (simulert)" if v.get("simulated") else ""
+        if v.get("side") == "sell":
+            pnl = v.get("pnl")
+            tall = f" · {pnl:+.4f}" if isinstance(pnl, (int, float)) else " · uten sluttpris"
+            return f"{hvem} solgte {e.key}{tall}{hale}{sim}"
+        return f"{hvem} kjøpte {e.key}{hale}{sim}"
+    if e.type == "reject":
+        verb = "avsto fra" if stage_of(e.module) in DECISION_STAGES else "forkastet"
+        return f"{hvem} {verb} {e.key}{hale}"
+    if e.type == "anomaly":
+        return f"{hvem} meldte avvik på {e.key}{hale}"
+    if e.type == "metric":
+        navn = v.get("name") or e.key
+        tall = v.get("value", v.get("v", v.get("score")))
+        return f"{hvem} målte {navn}" + (f" = {tall}" if tall is not None else "")
+    if e.type == "heartbeat":
+        return f"{hvem} · {v.get('status') or 'ingen nye'}"
+    return f"{hvem} {e.type} {e.key}"
+
+
+def live_activity(
+    events: Iterable[Event],
+    limit: int = 40,
+    outcome_at_seq: dict[int, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Siste hendelser, nyeste først, klare til å skrives ut.
+
+    ``outcome_at_seq`` merker den ene linjen som faktisk avgjorde et
+    basepar. Merkes hver linje som rører nøkkelen, blir margen støy; merkes
+    bare avgjørelsen, kan den leses loddrett.
+    """
+    merker = outcome_at_seq or {}
     rows = [
         {
             "seq": e.seq,
@@ -42,6 +112,8 @@ def live_activity(events: Iterable[Event], limit: int = 40) -> list[dict[str, An
             "type": e.type,
             "key": e.key,
             "value": e.value,
+            "text": setning(e),
+            "outcome": merker.get(e.seq),
         }
         for e in events
     ]
@@ -77,8 +149,6 @@ OUTCOMES = (
 #: Utfall som er gjort opp med ekte penger — papirpenger, men ekte regnskap.
 SETTLED = ("gevinst", "tap")
 
-#: Trinnene der et nei er en avståelse og ikke en siling.
-DECISION_STAGES = ("beslutning", "utforelse")
 
 
 @dataclass
@@ -89,6 +159,7 @@ class Rung:
     trigger_module: str = ""
     trigger_ts: int = 0
     trigger_seq: int = 0
+    owner: str = ""
     outcome: str = "venter"
     outcome_ts: int = 0
     outcome_seq: int = 0
@@ -102,6 +173,7 @@ class Rung:
             "key": self.key,
             "trigger": self.trigger_module,
             "trigger_ts": self.trigger_ts,
+            "owner": self.owner,
             "outcome": self.outcome,
             "outcome_ts": self.outcome_ts,
             "pnl": self.pnl,
@@ -153,6 +225,13 @@ def sequence(events: Iterable[Event]) -> list[Rung]:
 
         if e.module not in r.touched_by:
             r.touched_by.append(e.module)
+
+        # Hvem som eier posisjonen: den som bestilte den. Når Entry Lab og
+        # Exit Lab er uenige, er det det første man vil vite.
+        if e.type == "order" and not r.owner:
+            r.owner = e.module
+        elif e.type == "fill" and e.value.get("side") == "buy" and not r.owner:
+            r.owner = e.module
 
         if e.type == "signal" and not r.trigger_module and e.module in TRIGGER_MODULES:
             r.trigger_module = e.module
@@ -297,12 +376,15 @@ def stage_counters(events: Iterable[Event], now_ms: int) -> list[dict[str, Any]]
         if STAGE_RULE[st](e):
             keys[st].add(e.key)
         m = per_module.setdefault(
-            e.module, {"last_ts": 0, "count": 0, "last_type": ""}
+            e.module, {"last_ts": 0, "count": 0, "last_type": "", "status": ""}
         )
         m["count"] += 1
         if e.ts >= m["last_ts"]:
             m["last_ts"] = e.ts
             m["last_type"] = e.type
+        st_txt = e.value.get("status") if isinstance(e.value, dict) else None
+        if st_txt:
+            m["status"] = str(st_txt)
 
     reached: dict[str, int] = {}
     for i, st in enumerate(FUNNEL_STAGES):
@@ -348,6 +430,11 @@ def module_status_one(
     viser at den faktisk produserte noe. En modul som bare sender puls er
     ikke frisk — den er stille, og det er den feilen som er vanskeligst å se
     uten begge feltene.
+
+    ``status`` er modulens egne ord om hva den holder på med, sist den sa
+    noe: «ingen overskrifter», «venter på pris». En modul som ikke har noe
+    å melde skal kunne melde nettopp det. Feltet er tomt til produsenten
+    begynner å sende det — det er ingen visningen kan dikte opp.
     """
     mod = MODULES.get(name)
     if mod is None:
@@ -359,6 +446,7 @@ def module_status_one(
             "state": "ingen_kilde",
             "age_s": None,
             "last_type": None,
+            "status": "",
             "count": 0,
         }
     age = max(0.0, (now_ms - seen["last_ts"]) / 1000.0)
@@ -376,6 +464,7 @@ def module_status_one(
         "state": state,
         "age_s": round(age, 1),
         "last_type": seen["last_type"],
+        "status": seen.get("status", ""),
         "count": seen["count"],
     }
 
@@ -385,11 +474,16 @@ def module_status(events: Iterable[Event], now_ms: int) -> list[dict[str, Any]]:
     seen: dict[str, dict[str, Any]] = {}
     produced: dict[str, int] = defaultdict(int)
     for e in events:
-        m = seen.setdefault(e.module, {"last_ts": 0, "count": 0, "last_type": ""})
+        m = seen.setdefault(
+            e.module, {"last_ts": 0, "count": 0, "last_type": "", "status": ""}
+        )
         m["count"] += 1
         if e.ts >= m["last_ts"]:
             m["last_ts"] = e.ts
             m["last_type"] = e.type
+        st_txt = e.value.get("status") if isinstance(e.value, dict) else None
+        if st_txt:
+            m["status"] = str(st_txt)
         if e.type != "heartbeat":
             produced[e.module] = max(produced[e.module], e.ts)
     rows = [module_status_one(n, seen.get(n), now_ms) for n in MODULES]
@@ -397,6 +491,11 @@ def module_status(events: Iterable[Event], now_ms: int) -> list[dict[str, Any]]:
         p = produced.get(r["module"], 0)
         r["last_produced_s"] = round((now_ms - p) / 1000.0, 1) if p else None
     return rows
+
+
+def merker(rungs: Iterable[Rung]) -> dict[int, str]:
+    """Hvilken loggline som avgjorde hvilket basepar."""
+    return {r.outcome_seq: r.outcome for r in rungs if r.outcome_seq}
 
 
 def summary(events: list[Event], now_ms: int) -> dict[str, Any]:
@@ -407,7 +506,7 @@ def summary(events: list[Event], now_ms: int) -> dict[str, Any]:
         "events": len(events),
         "first_ts": events[0].ts if events else None,
         "last_ts": events[-1].ts if events else None,
-        "live": live_activity(events, 40),
+        "live": live_activity(events, 40, outcome_at_seq=merker(rungs)),
         "sequence": [r.as_dict() for r in rungs],
         "counts": sequence_counts(rungs),
         "coverage": coverage(rungs),

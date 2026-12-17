@@ -12,7 +12,9 @@ from quantcore.clock import FrozenClock
 from quantcore.derive import (
     coverage,
     live_activity,
+    merker,
     realized,
+    setning,
     module_status,
     sequence,
     sequence_counts,
@@ -271,3 +273,83 @@ def test_summary_henger_sammen(bus):
     assert sum(s["counts"].values()) == len(s["sequence"])
     stages = {r["stage"]: r for r in s["stages"]}
     assert stages["data_inn"]["reached"] == len(s["sequence"])
+
+
+# -- loggen som setninger -------------------------------------------------
+
+def test_hendelsen_blir_en_setning_med_aktoer_og_grunn(bus):
+    """En logg som må dekodes blir ikke lest."""
+    bus.emit("pumpfun", "signal", "WIF/SOL", {})
+    bus.emit("entry_lab", "order", "WIF/SOL", {"side": "buy"})
+    bus.emit("portfolio", "fill", "WIF/SOL",
+             {"side": "sell", "pnl": 0.09, "reason": "take_profit"})
+    bus.emit("scanner", "reject", "MEW/SOL", {"reason": "for få unike kjøpere"})
+    bus.emit("entry_lab", "reject", "BONK/SOL", {"reason": "spread for bred"})
+    bus.emit("sentiment", "heartbeat", "marked", {"status": "ingen overskrifter"})
+
+    t = [r["text"] for r in live_activity(hendelser(bus))][::-1]
+    assert t[0] == "Pump.fun fant WIF/SOL"
+    assert t[1] == "Entry Lab bestilte kjøp av WIF/SOL"
+    assert t[2] == "Portfolio solgte WIF/SOL · +0.0900 · gevinstmål"
+    assert t[3] == "Scanner forkastet MEW/SOL · for få unike kjøpere"
+    assert t[4] == "Entry Lab avsto fra BONK/SOL · spread for bred"   # ikke «forkastet»
+    assert t[5] == "Sentiment · ingen overskrifter"
+
+
+def test_salg_uten_sluttpris_sier_det_i_klartekst(bus):
+    bus.emit("portfolio", "fill", "HULL/SOL", {"side": "sell"})
+    assert live_activity(hendelser(bus))[0]["text"] == (
+        "Portfolio solgte HULL/SOL · uten sluttpris"
+    )
+
+
+def test_utfallsmerket_staar_bare_paa_linjen_som_avgjorde(bus):
+    """Merkes hver linje som rører nøkkelen, blir margen støy."""
+    handel(bus, "WIF/SOL", "gevinst")
+    rungs = sequence(hendelser(bus))
+    rader = live_activity(hendelser(bus), outcome_at_seq=merker(rungs))
+    merket = [r for r in rader if r["outcome"]]
+    assert len(merket) == 1
+    assert merket[0]["outcome"] == "gevinst"
+    assert merket[0]["type"] == "fill"
+
+
+def test_venter_gir_ikke_noe_merke(bus):
+    bus.emit("pumpfun", "signal", "WIF/SOL", {})
+    rader = live_activity(hendelser(bus), outcome_at_seq=merker(sequence(hendelser(bus))))
+    assert all(r["outcome"] is None for r in rader)
+
+
+# -- hvem eier posisjonen -------------------------------------------------
+
+def test_baseparet_vet_hvem_som_bestilte_det(bus):
+    """Når Entry Lab og Exit Lab er uenige, er det det man vil vite først."""
+    handel(bus, "WIF/SOL", "gevinst")
+    (r,) = sequence(hendelser(bus))
+    assert r.trigger_module == "pumpfun"      # hvem fant den
+    assert r.owner == "entry_lab"             # hvem bestilte den
+
+
+def test_uten_ordre_er_den_som_kjoepte_eier(bus):
+    bus.emit("pumpfun", "signal", "MEW/SOL", {})
+    bus.emit("portfolio", "fill", "MEW/SOL", {"side": "buy"})
+    assert sequence(hendelser(bus))[0].owner == "portfolio"
+
+
+# -- modulen sier hva den gjør --------------------------------------------
+
+def test_modulen_kan_melde_at_den_ikke_har_noe(bus):
+    """«ingen overskrifter» er en melding. En tom brikke er det ikke."""
+    bus.emit("sentiment", "heartbeat", "marked", {"status": "ingen overskrifter"})
+    m = {r["module"]: r for r in module_status(hendelser(bus), T0 + 1000)}
+    assert m["sentiment"]["status"] == "ingen overskrifter"
+    assert m["sentiment"]["state"] == "puls_uten_produksjon"
+    assert m["kev"]["status"] == ""           # ingen visning dikter den opp
+
+
+def test_siste_status_gjelder(bus):
+    bus.emit("market_radar", "heartbeat", "marked", {"status": "venter på pris"})
+    bus.clock.advance(1000)
+    bus.emit("market_radar", "signal", "BTC/USD", {"status": "3 420 barer"})
+    m = {r["module"]: r for r in module_status(hendelser(bus), T0 + 5000)}
+    assert m["market_radar"]["status"] == "3 420 barer"
