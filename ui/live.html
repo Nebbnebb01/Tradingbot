@@ -1,0 +1,264 @@
+<!doctype html><html lang="no"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Quant Core · live</title>
+<link rel="stylesheet" href="lib/qc.css"><link rel="stylesheet" href="lib/neon.css">
+<style>
+body{height:100vh;display:grid;grid-template-rows:52px auto 1fr 1fr;gap:10px;padding:10px;overflow:hidden}
+#top{display:flex;align-items:center;gap:14px;padding:0 6px}
+.brand{font-weight:800;letter-spacing:.2em;font-size:14px}.brand b{color:var(--cyan)}
+#merke{font-size:9px;letter-spacing:.16em;text-transform:uppercase;font-weight:700;
+  padding:4px 10px;border-radius:5px}
+#merke.synt{background:rgba(255,214,10,.1);color:#ffd60a;border:1px solid rgba(255,214,10,.45)}
+#merke.ekte{background:rgba(0,255,156,.1);color:#00ff9c;border:1px solid rgba(0,255,156,.45)}
+#status{font-size:10px;color:var(--dim);letter-spacing:.06em}
+.ttl{font-size:9px;letter-spacing:.16em;text-transform:uppercase;font-weight:700;color:#cfe4f5}
+.sub{font-size:9.5px;color:var(--dim)}
+#pipe{display:grid;grid-template-columns:repeat(6,1fr);gap:8px}
+.st{padding:9px 11px}
+.st .n{font-size:26px;font-weight:200;line-height:1;margin:5px 0 1px}
+.st .r{float:right;font-size:10px;color:var(--dim)}
+.fb{height:2px;background:rgba(120,160,200,.16);margin:7px 0 7px;border-radius:2px;overflow:hidden}
+.fb i{display:block;height:100%;background:var(--teal);box-shadow:0 0 7px var(--teal)}
+.mod{display:inline-flex;align-items:center;gap:5px;font-size:9.5px;padding:2px 7px;
+  border-radius:5px;margin:2px 3px 0 0;border:1px solid}
+#stage{position:relative;overflow:hidden}
+#log{overflow:hidden;padding:8px 10px}
+#log table{width:100%;border-collapse:collapse;font-size:11px;
+  font-family:'JetBrains Mono',monospace;font-variant-numeric:tabular-nums}
+#log td{padding:3px 6px;border-bottom:1px solid rgba(148,163,184,.05);white-space:nowrap}
+#log td.v{color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;width:99%}
+.badge{font-size:8.5px;letter-spacing:.08em;text-transform:uppercase;font-weight:700;
+  padding:1px 6px;border-radius:4px;border:1px solid}
+#empty{display:none;place-items:center;height:100%;text-align:center}
+</style></head><body>
+
+<div id="top">
+  <div class="brand">QUANT <b>CORE</b></div>
+  <div style="width:1px;height:18px;background:var(--line)"></div>
+  <div class="ttl">Live · fra hendelsesbussen</div>
+  <span id="merke" class="synt">—</span>
+  <div class="grow"></div>
+  <div id="status" class="mono">kobler til …</div>
+</div>
+
+<div id="pipe"></div>
+
+<div class="panel" id="stage">
+  <div style="position:absolute;left:12px;top:9px;z-index:2">
+    <div class="ttl" id="seqttl">Sekvens</div>
+    <div class="sub mono" id="seqsub">—</div>
+  </div>
+  <div style="position:absolute;right:12px;top:9px;z-index:2;text-align:right;max-width:62%;line-height:1.55" class="sub" id="seqleg"></div>
+  <div id="empty"><div><div class="ttl" style="color:#ffd60a">Ingen kilde</div>
+    <div class="sub" style="margin-top:6px;max-width:420px;line-height:1.5">
+      Journalen er tom. Panelet viser ingen tall før det finnes hendelser —
+      ikke null, ikke en plassholder.</div></div></div>
+</div>
+
+<div class="panel" id="log">
+  <div style="display:flex;align-items:center;gap:10px;margin-bottom:5px">
+    <span class="ttl">Live activity</span><span class="sub" id="logsub">—</span>
+  </div>
+  <table><tbody id="logb"></tbody></table>
+</div>
+
+<script src="lib/qc.js"></script>
+<script>
+const TRIG={pumpfun:'#ffd60a',market_radar:'#4895ff',btc_live:'#00e5ff',scanner:'#2de8d0'};
+// Lysbudsjett: styrke etter sjeldenhet, ikke etter aktivitet. Et nei er
+// det vanligste utfallet og skal være nesten stumt; et avvik er sjeldent
+// og skal se slik ut. Silingen (avvist) er mørkere enn avståelsen, fordi
+// en modell som velger bort er mer verdt å legge merke til enn et filter
+// som gjør jobben sin. Simulert er grått: det er et regnestykke.
+const OUT={gevinst:'#00ff9c',tap:'#ff2d6f',apen:'#14f1c4',avvik:'#ff9f1c',
+           avvist:'#2b3647',avstaelse:'#4a5f7d',simulert:'#6b6f7a',
+           venter:'#243447'};
+const OUT_NAVN={avstaelse:'avstått',avvist:'silt bort',apen:'åpen',
+                simulert:'simulert'};
+const SC={kjorer:['#00ff9c','kjører'],stille:['#ffd60a','stille'],
+          puls_uten_produksjon:['#ffd60a','puls uten produksjon'],
+          stoppet:['#ff2d6f','stoppet'],ingen_kilde:['#56688a','ingen kilde']};
+const MAXRUNGS=40;
+let data=null, mol=null, ovl=null;
+
+function klokke(ms){const d=new Date(ms);
+  return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')+
+         ':'+String(d.getSeconds()).padStart(2,'0');}
+
+function alder(s){ if(s==null)return '—';
+  return s<90?s.toFixed(0)+'s':s<5400?(s/60).toFixed(0)+'m':(s/3600).toFixed(1)+'t';}
+
+/* ---------- rørledningsbåndet ---------- */
+function drawPipe(d){
+  document.getElementById('pipe').innerHTML=d.stages.map(s=>{
+    const rate=s.pass_rate==null?'':(100*s.pass_rate).toFixed(0)+'%';
+    const f=s.reached!=null&&d.stages[0].reached?s.reached/d.stages[0].reached:0;
+    return '<div class="panel st"><span class="r mono">'+rate+'</span>'+
+      '<div class="ttl">'+s.label+'</div>'+
+      '<div class="n mono">'+s.count+'</div>'+
+      '<div class="sub">'+(s.reached!=null?s.reached+' nådde hit eller lenger':'sidegren')+'</div>'+
+      '<div class="fb"><i style="width:'+(f*100).toFixed(0)+'%"></i></div>'+
+      s.modules.map(m=>{const [c,t]=SC[m.state]||['#56688a',m.state];
+        // Modulens egne ord om hva den gjør, når den sender dem. «ingen
+        // overskrifter» er en melding; en tom brikke er det ikke.
+        const sagt=m.status?'<span style="opacity:.8">· '+esc(m.status)+'</span>':'';
+        return '<span class="mod" style="border-color:'+QC.rgba(c,.34)+';color:'+c+
+          ';background:'+QC.rgba(c,.06)+'"><span style="width:4px;height:4px;border-radius:50%;'+
+          'background:'+c+';box-shadow:0 0 6px '+c+'"></span>'+m.label+sagt+
+          ' <span style="opacity:.65">'+alder(m.age_s)+'</span></span>';}).join('')+
+      '</div>';}).join('');
+}
+
+/* ---------- sekvensen ---------- */
+function buildHelix(d){
+  const all=d.sequence;
+  const vis=all.slice(-MAXRUNGS);
+  if(!vis.length) return null;
+  /* stillstand avledes av data: største tidsgap mellom to basepar */
+  let gi=-1, gmax=0;
+  for(let i=1;i<vis.length;i++){
+    const a=vis[i-1].trigger_ts||vis[i-1].outcome_ts, b=vis[i].trigger_ts||vis[i].outcome_ts;
+    if(a&&b&&b-a>gmax){gmax=b-a;gi=i;}
+  }
+  const hull=gmax>5*60*1000?[(gi-0.5)/vis.length,(gi+0.5)/vis.length]:null;
+  const seq=vis.map(r=>({
+    src:TRIG[r.trigger]||'#5a6b85',
+    out:OUT[r.outcome]||'#243447',
+    hot:r.outcome==='gevinst'||r.outcome==='avvik'}));
+  const N=vis.length, TURNS=Math.max(2,N/8.5), HEIGHT=TURNS*3.4;
+  return {vis,all,hull,gmax,
+    atoms:QC.makeHelix({rungs:N,turns:TURNS,radius:1.0,height:HEIGHT,grooveDeg:140,
+      seq,gapAt:hull,regime:QC.regime}),
+    N,TURNS,HEIGHT};
+}
+
+function drawStage(d,T){
+  const st=document.getElementById('stage');
+  const h=buildHelix(d);
+  document.getElementById('empty').style.display=h?'none':'grid';
+  if(!h){ if(mol)mol.style.display='none'; return; }
+  if(!mol){ mol=document.createElement('canvas'); ovl=document.createElement('canvas');
+    for(const c of [mol,ovl]){c.style.position='absolute';c.style.inset='0';
+      c.style.width='100%';c.style.height='100%';st.appendChild(c);} }
+  mol.style.display=ovl.style.display='block';
+  const M=QC.hidpi(mol),O=QC.hidpi(ovl);
+  M.ctx.clearRect(0,0,M.W,M.H);O.ctx.clearRect(0,0,O.W,O.H);
+  const v={rotY:0.26+Math.sin(T*0.09)*0.14,rotX:0.06,rotZ:Math.PI/2-0.08,
+    dist:6.2,scale:0,focusZ:-0.4,dof:2.8,slabs:9,fit:true};
+  v.scale=Math.min((M.W-70)*v.dist/(h.HEIGHT*1.02),(M.H-120)*v.dist/(2.6));
+  const cx=M.W/2,cy=M.H*0.56;
+  const g=M.ctx.createRadialGradient(cx,cy,20,cx,cy,M.W*0.55);
+  g.addColorStop(0,'rgba(20,184,166,.10)');g.addColorStop(1,'rgba(0,0,0,0)');
+  M.ctx.fillStyle=g;M.ctx.fillRect(0,0,M.W,M.H);
+  QC.bokeh(M.ctx,M.W,M.H,{count:30,seedN:5,blur:9,minR:14,maxR:90,
+    palette:['#19a6ff','#12c2c7','#ffc53d','#2de8d0']});
+  QC.hexMesh(M.ctx,M.W,M.H,{size:28,col:'#19a6ff',alpha:.08,cx,cy,rx:M.W*.47,ry:M.H*.8});
+  QC.dust(M.ctx,M.W,M.H,{count:90,seedN:9,palette:['#cfefff','#9ff5ea']});
+  QC.drawMolecule(M.ctx,M.W,M.H,h.atoms,Object.assign({cx,cy},v));
+  if(h.hull){
+    const cs=Math.cos(v.rotZ),sn=Math.sin(v.rotZ);
+    let X0=1e9,X1=-1e9,Y0=1e9,Y1=-1e9;
+    for(const a of h.atoms){const q=QC.project(a,v.rotY,v.rotX,v.dist,v.scale,0,0);
+      const rx=q.sx*cs-q.sy*sn,ry=q.sx*sn+q.sy*cs;
+      if(rx<X0)X0=rx;if(rx>X1)X1=rx;if(ry<Y0)Y0=ry;if(ry>Y1)Y1=ry;}
+    const OX=-(X0+X1)/2,OY=-(Y0+Y1)/2;
+    const rp=i=>{const t=(i+0.5)/h.N,an=t*h.TURNS*Math.PI*2,y=(t-0.5)*h.HEIGHT,
+      b=an+140*Math.PI/180;
+      const q=QC.project({x:(Math.cos(an)+Math.cos(b))/2,y,z:(Math.sin(an)+Math.sin(b))/2},
+        v.rotY,v.rotX,v.dist,v.scale,0,0);
+      return cx+q.sx*cs-q.sy*sn+OX;};
+    const a1=rp(h.hull[0]*h.N-0.6),a2=rp(h.hull[1]*h.N+0.6);
+    O.ctx.fillStyle='rgba(255,214,10,.05)';O.ctx.fillRect(a1,34,a2-a1,O.H-42);
+    O.ctx.strokeStyle='rgba(255,214,10,.3)';O.ctx.setLineDash([4,4]);
+    O.ctx.beginPath();O.ctx.moveTo(a1,34);O.ctx.lineTo(a1,O.H-8);
+    O.ctx.moveTo(a2,34);O.ctx.lineTo(a2,O.H-8);O.ctx.stroke();O.ctx.setLineDash([]);
+    O.ctx.font='700 10px Inter';O.ctx.fillStyle='#ffd60a';O.ctx.textAlign='center';
+    O.ctx.fillText('STILLSTAND '+Math.round(h.gmax/60000)+' MIN',(a1+a2)/2,26);
+  }
+  const c=d.counts;
+  document.getElementById('seqttl').textContent=
+    'Sekvens · '+h.vis.length+' av '+h.all.length+' basepar';
+  document.getElementById('seqsub').textContent=
+    d.events+' hendelser · '+(d.first_ts?klokke(d.first_ts)+' → '+klokke(d.last_ts):'');
+  document.getElementById('seqleg').innerHTML=
+    '<span style="color:#7d90a8">utløser</span> '+
+    Object.entries(TRIG).map(([k,v])=>'<span style="color:'+v+'">●</span> '+
+      k.replace('_',' ')).join(' ')+
+    '<br><span style="color:#7d90a8">utfall</span> '+
+    Object.entries(c).filter(([,n])=>n).map(([k,n])=>
+      '<span style="color:'+OUT[k]+'">●</span> '+(OUT_NAVN[k]||k)+' '+n).join(' ')+
+    dekningslinje(d.coverage);
+}
+
+/* Dekningen er en innvending mot alle de andre tallene, så den står sammen
+   med dem og ikke i en fotnote. Under 80 prosent er snittet regnet på de
+   handlene som overlevde, og det er ikke det samme som strategien. */
+function dekningslinje(k){
+  if(!k||!k.forsokt) return '';
+  const a=k.andel||0, f=a<0.5?'#ff2d6f':a<0.8?'#ffd60a':'#00ff9c';
+  let t='<br><span style="color:#7d90a8">dekning</span> '+
+    '<span style="color:'+f+'">'+Math.round(a*100)+'%</span> '+
+    '<span style="color:#7d90a8">'+k.oppgjort+' av '+k.forsokt+' med tall</span>';
+  if(k.mangler_sluttpris) t+=' <span style="color:#ff9f1c">uten sluttpris '+k.mangler_sluttpris+'</span>';
+  if(a<0.8) t+='<br><span style="color:#8aa0b8">snittet kan overvurdere: '+
+    'bare handlene som fikk en sluttpris er med</span>';
+  return t;
+}
+
+/* ---------- live activity ---------- */
+function drawLog(d){
+  const rows=d.live.slice(0,22);
+  document.getElementById('logsub').textContent=
+    d.events+' i journalen · siste '+rows.length;
+  document.getElementById('logb').innerHTML=rows.map(r=>{
+    const col=TRIG[r.module]||'#8aa0b8';
+    // Feltene står fortsatt i loggen; her er de den lesbare formen.
+    // Grunnen og statusen står alt i setningen — gjentas de her, leser
+    // øyet dem to ganger og tror det er to ting.
+    const v=Object.entries(r.value).filter(([k])=>k!=='reason'&&k!=='status')
+      .slice(0,4).map(([k,x])=>k+'='+(typeof x==='number'?x:String(x))).join('  ');
+    return '<tr><td style="color:#56688a;width:54px">'+r.seq+'</td>'+
+      '<td style="color:#7d90a8;width:70px">'+klokke(r.ts)+'</td>'+
+      '<td style="width:150px"><span class="badge" style="color:'+col+
+        ';border-color:'+QC.rgba(col,.4)+';background:'+QC.rgba(col,.08)+'">'+
+        r.label+'</span></td>'+
+      '<td style="color:#dbeafe">'+esc(r.text)+
+        '<span class="v" style="margin-left:10px;opacity:.45">'+esc(v)+'</span></td>'+
+      '<td style="width:78px;text-align:right">'+merke(r.outcome)+'</td></tr>';
+    }).join('');
+}
+
+/* Utfallsmerket står helt ute i margen, bare på den linjen som faktisk
+   avgjorde noe. Da kan forholdet mellom gevinst og tap leses loddrett,
+   uten å lese en eneste setning. */
+const MERKE={gevinst:'GEV',tap:'TAP',apen:'ÅPEN',avvik:'AVVIK',
+             avvist:'SILT',avstaelse:'AVSTÅTT',simulert:'SIM'};
+function merke(o){
+  if(!o||o==='venter') return '';
+  const c=OUT[o]||'#56688a';
+  return '<span class="badge" style="color:'+c+';border-color:'+QC.rgba(c,.45)+
+    ';background:'+QC.rgba(c,.10)+'">'+(MERKE[o]||o)+'</span>';
+}
+
+function esc(t){return String(t==null?'':t)
+  .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+
+/* ---------- henting ---------- */
+async function hent(){
+  try{
+    const r=await fetch('/api/summary',{cache:'no-store'});
+    data=await r.json();
+    const m=document.getElementById('merke');
+    m.className=data.journal.synthetic?'synt':'ekte';
+    m.textContent=data.journal.synthetic?'Syntetisk journal':'Ekte journal';
+    document.getElementById('status').textContent=
+      data.events+' hendelser · '+data.journal.dir;
+    drawPipe(data); drawLog(data);
+  }catch(e){
+    document.getElementById('status').textContent='ingen kontakt med bussen';
+  }
+}
+hent(); setInterval(hent,2000);
+(function loop(){ if(data) drawStage(data,performance.now()/1000);
+  requestAnimationFrame(loop); })();
+</script></body></html>

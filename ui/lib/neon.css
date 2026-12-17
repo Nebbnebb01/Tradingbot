@@ -1,0 +1,47 @@
+/* ===== NEON-LAG: legges over qc.css ===== */
+:root{
+  --teal:#2de8d0; --cyan:#00e5ff; --purple:#b026ff; --amber:#ffd60a;
+  --red:#ff2d6f; --green:#00ff9c; --blue:#4895ff;
+  --line:rgba(0,229,255,.22); --line2:rgba(120,160,200,.11);
+  --panel:rgba(6,12,22,.80); --panel2:rgba(8,16,28,.62);
+}
+body{
+  background:
+    radial-gradient(1400px 820px at 50% 42%, rgba(0,229,255,.10), transparent 68%),
+    radial-gradient(1000px 700px at 88% 92%, rgba(176,38,255,.085), transparent 70%),
+    radial-gradient(900px 600px at 6% 8%, rgba(45,232,208,.06), transparent 70%),
+    #02040a;
+}
+body::before{
+  content:"";position:fixed;inset:0;pointer-events:none;z-index:0;
+  background-image:
+    linear-gradient(rgba(0,229,255,.030) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(0,229,255,.030) 1px, transparent 1px);
+  background-size:62px 62px;
+  mask-image:radial-gradient(circle at 50% 45%, #000 0%, transparent 78%);
+}
+.panel{
+  border-color:rgba(0,229,255,.20);
+  box-shadow:
+    0 0 0 1px rgba(0,229,255,.05),
+    0 0 22px rgba(0,229,255,.07),
+    inset 0 0 34px rgba(0,229,255,.035);
+}
+.panel::before{
+  background:linear-gradient(90deg,transparent,rgba(0,229,255,.75),transparent);
+  box-shadow:0 0 12px rgba(0,229,255,.75);
+}
+.top{border-bottom-color:rgba(0,229,255,.22);box-shadow:0 1px 20px rgba(0,229,255,.10)}
+.brand{text-shadow:0 0 14px rgba(255,255,255,.35)}
+.brand span{color:var(--cyan);text-shadow:0 0 16px rgba(0,229,255,.95),0 0 34px rgba(0,229,255,.5)}
+.dot{box-shadow:0 0 10px currentColor,0 0 20px currentColor}
+.kpi .v{text-shadow:0 0 20px currentColor, 0 0 46px currentColor}
+.sw{box-shadow:0 0 10px currentColor,0 0 20px currentColor,inset 0 1px 1px rgba(255,255,255,.65)}
+.mod{box-shadow:0 0 12px -2px currentColor;border:1px solid currentColor}
+.sev,.pri{box-shadow:0 0 14px -3px currentColor}
+.msg b{color:#eaf6ff;text-shadow:0 0 12px rgba(0,229,255,.35)}
+.etit,.tfind{text-shadow:0 0 16px rgba(255,255,255,.14)}
+.tact i{color:var(--cyan);text-shadow:0 0 12px rgba(0,229,255,.6)}
+.flow{background:linear-gradient(90deg,rgba(0,229,255,.05),rgba(0,229,255,.75));box-shadow:0 0 14px rgba(0,229,255,.55)}
+.shead .t{color:#bfeaf5;text-shadow:0 0 14px rgba(0,229,255,.35)}
+.lbl{color:#7f93a8}

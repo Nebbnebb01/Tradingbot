@@ -1,0 +1,52 @@
+:root{
+  --bg:#04070b;
+  --panel:rgba(9,16,24,.72);
+  --panel2:rgba(12,22,32,.55);
+  --line:rgba(45,212,191,.14);
+  --line2:rgba(148,163,184,.10);
+  --teal:#2dd4bf; --cyan:#22d3ee; --purple:#a78bfa; --amber:#fbbf24;
+  --red:#f87171; --green:#34d399; --blue:#60a5fa;
+  --txt:#cbd5e1; --dim:#64748b; --dim2:#475569;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;height:100%}
+body{
+  background:
+    radial-gradient(1200px 700px at 50% 30%, rgba(13,148,136,.12), transparent 70%),
+    radial-gradient(900px 600px at 85% 85%, rgba(139,92,246,.07), transparent 70%),
+    var(--bg);
+  color:var(--txt);
+  font-family:Inter,system-ui,sans-serif;
+  font-size:13px; overflow:hidden;
+  -webkit-font-smoothing:antialiased;
+}
+body::after{
+  content:""; position:fixed; inset:0; pointer-events:none; z-index:99;
+  background:repeating-linear-gradient(180deg, rgba(255,255,255,.016) 0 1px, transparent 1px 3px);
+}
+.mono{font-family:'JetBrains Mono',ui-monospace,monospace;font-variant-numeric:tabular-nums}
+.lbl{font-size:9px;letter-spacing:.17em;text-transform:uppercase;color:var(--dim);font-weight:600}
+.panel{
+  background:linear-gradient(180deg, var(--panel), var(--panel2));
+  border:1px solid var(--line);
+  border-radius:11px;
+  position:relative;
+  overflow:hidden;
+  backdrop-filter:blur(6px);
+}
+.panel::before{
+  content:"";position:absolute;left:12px;right:12px;top:0;height:1px;
+  background:linear-gradient(90deg,transparent,rgba(45,212,191,.42),transparent);
+}
+.panel-h{
+  display:flex;align-items:center;gap:8px;
+  padding:9px 12px 8px;border-bottom:1px solid var(--line2);
+}
+.dot{width:5px;height:5px;border-radius:50%;background:var(--teal);box-shadow:0 0 7px currentColor;color:var(--teal);flex:none}
+.dot.g{background:var(--green);color:var(--green)}
+.dot.a{background:var(--amber);color:var(--amber)}
+.dot.r{background:var(--red);color:var(--red)}
+.dot.p{background:var(--purple);color:var(--purple)}
+.dot.b{background:var(--blue);color:var(--blue)}
+.dot.off{background:var(--dim2);color:transparent;box-shadow:none}
+.grow{flex:1}

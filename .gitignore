@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+
+# journaler hører ikke i kodelageret — de er data, ikke kode
+journal/
+journal-*/
+*.jsonl
+*.lock

@@ -1,0 +1,56 @@
+name: tester
+
+on:
+  # Push bare på main, og ellers på pull request. Med "**" kjørte alt to
+  # ganger så snart en gren hadde en PR — åtte kjøringer for fire jobber.
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tester-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    name: pytest · ${{ matrix.os }} · py${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows er med fordi det er der Quant Core kjører. Fillåsen har
+        # hver sin implementasjon på POSIX og Windows, og forskjellen skal
+        # fanges her, ikke i drift.
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Installer
+        run: python -m pip install --upgrade pip && python -m pip install -e ".[dev]"
+
+      - name: Tester
+        run: python -m pytest -q --durations=10
+
+      - name: Bussen ende til ende
+        shell: bash
+        env:
+          # Den smale tegnkodingen Windows-konsollen faktisk har. Her stoppet
+          # `stats` på en enkelt pil; nå skal den skrive ut uansett.
+          PYTHONIOENCODING: cp1252
+        run: |
+          quantcore demo journal-ci --timer 2
+          quantcore verify journal-ci
+          quantcore stats journal-ci
