@@ -28,6 +28,15 @@ GRUNNER = [
     "for få holdere", "kontrakt kan fryse salg", "allerede i portefølje",
 ]
 
+#: Hvorfor et oppdagelsesledd siler bort en kandidat før noen ser på den.
+SILINGSGRUNNER = (
+    "likviditet under terskel",
+    "under ett minutt gammel",
+    "for få unike kjøpere",
+    "kontrakten er ikke verifisert",
+    "eier holder over 40 prosent",
+)
+
 
 def historikk(
     bus: EventBus,
@@ -104,7 +113,15 @@ def historikk(
             )[0]
 
         if utfall == "avvist":
-            legg(ts + 2600, "entry_lab", "reject", key, {"reason": rnd.choice(GRUNNER)})
+            # To slags nei, fra hvert sitt ledd: Scanner siler bort det som
+            # aldri var verdt å se på, Entry Lab avstår fra noe den har sett
+            # på. Begge deler forekommer, og de skal kunne skilles på skjerm.
+            if score < 0.42:
+                legg(ts + 1800, "scanner", "reject", key,
+                     {"reason": rnd.choice(SILINGSGRUNNER)})
+            else:
+                legg(ts + 2600, "entry_lab", "reject", key,
+                     {"reason": rnd.choice(GRUNNER)})
             continue
         if utfall == "avvik":
             legg(ts + 2600, "guardian", "anomaly", key,

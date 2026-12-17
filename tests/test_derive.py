@@ -10,7 +10,9 @@ import pytest
 from quantcore.bus import EventBus, EventReader
 from quantcore.clock import FrozenClock
 from quantcore.derive import (
+    coverage,
     live_activity,
+    realized,
     module_status,
     sequence,
     sequence_counts,
@@ -36,7 +38,12 @@ def handel(bus, key, utfall, trigger="pumpfun"):
     bus.emit(trigger, "signal", key, {"kilde": trigger})
     bus.emit("kev", "score", key, {"score": 0.7})
     if utfall == "avvist":
-        bus.emit("entry_lab", "reject", key, {"reason": "likviditet under terskel"})
+        # Scanner siler: et nei fra et oppdagelsesledd.
+        bus.emit("scanner", "reject", key, {"reason": "likviditet under terskel"})
+        return
+    if utfall == "avstaelse":
+        # Entry Lab har sett på kandidaten og valgt den bort. Et annet nei.
+        bus.emit("entry_lab", "reject", key, {"reason": "spread for bred"})
         return
     if utfall == "avvik":
         bus.emit("guardian", "anomaly", key, {"reason": "ingen salgspris"})
@@ -51,7 +58,9 @@ def handel(bus, key, utfall, trigger="pumpfun"):
 
 # -- sekvensen -------------------------------------------------------------
 
-@pytest.mark.parametrize("utfall", ["gevinst", "tap", "apen", "avvist", "avvik"])
+@pytest.mark.parametrize(
+    "utfall", ["gevinst", "tap", "apen", "avvist", "avstaelse", "avvik"]
+)
 def test_hvert_utfall_leses_tilbake(bus, utfall):
     handel(bus, "WIF/SOL", utfall)
     (r,) = sequence(hendelser(bus))
@@ -96,12 +105,76 @@ def test_behandling_lukker_ingenting_men_noteres(bus):
 
 
 def test_tellingen_gaar_opp(bus):
-    plan = ["gevinst"] * 5 + ["tap"] * 3 + ["apen"] * 2 + ["avvik"] + ["avvist"] * 9
+    plan = (
+        ["gevinst"] * 5 + ["tap"] * 3 + ["apen"] * 2 + ["avvik"]
+        + ["avvist"] * 9 + ["avstaelse"] * 4
+    )
     for i, u in enumerate(plan):
         handel(bus, f"P{i}/SOL", u)
     c = sequence_counts(sequence(hendelser(bus)))
-    assert c == {"gevinst": 5, "tap": 3, "apen": 2, "avvik": 1, "avvist": 9, "venter": 0}
+    assert c == {
+        "gevinst": 5, "tap": 3, "apen": 2, "avvik": 1,
+        "avvist": 9, "avstaelse": 4, "simulert": 0, "venter": 0,
+    }
     assert sum(c.values()) == len(plan)
+
+
+# -- avståelse, simulering og dekning -------------------------------------
+
+def test_siling_og_avstaaelse_er_ikke_samme_nei(bus):
+    """Et filter som forkaster, og en modell som lar være, er to ting.
+
+    Blandes de, ser en modell som avstår fra alt ut som et strengt filter —
+    og det er nettopp den feilen man vil oppdage.
+    """
+    handel(bus, "A/SOL", "avvist")
+    handel(bus, "B/SOL", "avstaelse")
+    utfall = {r.key: r.outcome for r in sequence(hendelser(bus))}
+    assert utfall == {"A/SOL": "avvist", "B/SOL": "avstaelse"}
+
+
+def test_simulert_salg_blir_ikke_et_resultat(bus):
+    """En sammenligning av hva som ville skjedd er ikke en handel."""
+    bus.emit("pumpfun", "signal", "SIM/SOL", {})
+    bus.emit("entry_lab", "order", "SIM/SOL", {"side": "buy"})
+    bus.emit(
+        "entry_lab", "fill", "SIM/SOL",
+        {"side": "sell", "pnl": 4.2, "simulated": True},
+    )
+    (r,) = sequence(hendelser(bus))
+    assert r.outcome == "simulert" and r.simulated is True
+    assert realized([r]) == []          # teller ikke som oppgjort
+    assert coverage([r])["simulert"] == 1
+
+
+def test_salg_uten_sluttpris_er_et_hull_ikke_en_gevinst(bus):
+    """Mangler sluttprisen, finnes det ikke noe resultat å vise.
+
+    Tidligere ble `pnl=None` lest som null og dermed som et tap. Da ble et
+    manglende tall til et tall, og hullet forsvant fra skjermen.
+    """
+    bus.emit("pumpfun", "signal", "HULL/SOL", {})
+    bus.emit("portfolio", "fill", "HULL/SOL", {"side": "buy"})
+    bus.emit("portfolio", "fill", "HULL/SOL", {"side": "sell"})   # ingen pnl
+    (r,) = sequence(hendelser(bus))
+    assert r.outcome == "avvik" and r.pnl is None
+    assert "sluttpris" in r.reason
+
+
+def test_dekningen_viser_hvor_tynt_grunnlaget_er(bus):
+    """14 av 125 var det faktiske tallet i Cockpit 1.2. Det skal være synlig."""
+    for i in range(14):
+        handel(bus, f"G{i}/SOL", "gevinst")
+    for i in range(20):
+        handel(bus, f"H{i}/SOL", "avvik")
+    for i in range(91):
+        handel(bus, f"N{i}/SOL", "avvist")
+
+    d = coverage(sequence(hendelser(bus)))
+    assert d["oppgjort"] == 14
+    assert d["forsokt"] == 34          # avviste kandidater ble aldri forsøkt
+    assert d["andel"] == round(14 / 34, 4)
+    assert d["andel"] < 0.5
 
 
 # -- rørledningsbåndet -----------------------------------------------------

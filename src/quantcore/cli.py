@@ -23,7 +23,14 @@ from . import demo as demo_mod
 from . import journal
 from .bus import CorruptLog, EventBus, EventReader, verify
 from .clock import SYSTEM_CLOCK
-from .derive import live_activity, sequence, sequence_counts, stage_counters
+from .derive import (
+    coverage,
+    live_activity,
+    realized,
+    sequence,
+    sequence_counts,
+    stage_counters,
+)
 from .event import InvalidEvent
 from .journal import WrongJournal
 from .locking import LockTimeout
@@ -163,9 +170,25 @@ def cmd_stats(a) -> int:
     rungs = sequence(events)
     c = sequence_counts(rungs)
     print(f"{len(rungs)} basepar: " + "  ".join(f"{k} {v}" for k, v in c.items() if v))
-    pnl = [r.pnl for r in rungs if r.pnl is not None]
+    dek = coverage(rungs)
+    pnl = [r.pnl for r in realized(rungs) if r.pnl is not None]
     if pnl:
         print(f"sum resultat {sum(pnl):+.3f} over {len(pnl)} oppgjorte handler")
+    if dek["forsokt"]:
+        andel = dek["andel"] or 0
+        farge = F.red if andel < 0.5 else F.yel if andel < 0.8 else F.grn
+        print(
+            f"dekning {farge}{andel:.0%}{F.off} "
+            f"({dek['oppgjort']} av {dek['forsokt']} forsøkte handler har et tall)"
+            + (f"  mangler sluttpris {dek['mangler_sluttpris']}" if dek["mangler_sluttpris"] else "")
+            + (f"  apne {dek['apne']}" if dek["apne"] else "")
+            + (f"  simulert {dek['simulert']}" if dek["simulert"] else "")
+        )
+        if andel < 0.8:
+            print(
+                "  lav dekning: snittet er regnet på de handlene som fikk en "
+                "sluttpris, og kan overvurdere resultatet"
+            )
     return 0
 
 

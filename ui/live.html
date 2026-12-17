@@ -48,7 +48,7 @@ body{height:100vh;display:grid;grid-template-rows:52px auto 1fr 1fr;gap:10px;pad
     <div class="ttl" id="seqttl">Sekvens</div>
     <div class="sub mono" id="seqsub">—</div>
   </div>
-  <div style="position:absolute;right:12px;top:9px;z-index:2;text-align:right" class="sub" id="seqleg"></div>
+  <div style="position:absolute;right:12px;top:9px;z-index:2;text-align:right;max-width:62%;line-height:1.55" class="sub" id="seqleg"></div>
   <div id="empty"><div><div class="ttl" style="color:#ffd60a">Ingen kilde</div>
     <div class="sub" style="margin-top:6px;max-width:420px;line-height:1.5">
       Journalen er tom. Panelet viser ingen tall før det finnes hendelser —
@@ -65,8 +65,16 @@ body{height:100vh;display:grid;grid-template-rows:52px auto 1fr 1fr;gap:10px;pad
 <script src="lib/qc.js"></script>
 <script>
 const TRIG={pumpfun:'#ffd60a',market_radar:'#4895ff',btc_live:'#00e5ff',scanner:'#2de8d0'};
+// Lysbudsjett: styrke etter sjeldenhet, ikke etter aktivitet. Et nei er
+// det vanligste utfallet og skal være nesten stumt; et avvik er sjeldent
+// og skal se slik ut. Silingen (avvist) er mørkere enn avståelsen, fordi
+// en modell som velger bort er mer verdt å legge merke til enn et filter
+// som gjør jobben sin. Simulert er grått: det er et regnestykke.
 const OUT={gevinst:'#00ff9c',tap:'#ff2d6f',apen:'#14f1c4',avvik:'#ff9f1c',
-           avvist:'#36455c',venter:'#243447'};
+           avvist:'#2b3647',avstaelse:'#4a5f7d',simulert:'#6b6f7a',
+           venter:'#243447'};
+const OUT_NAVN={avstaelse:'avstått',avvist:'silt bort',apen:'åpen',
+                simulert:'simulert'};
 const SC={kjorer:['#00ff9c','kjører'],stille:['#ffd60a','stille'],
           puls_uten_produksjon:['#ffd60a','puls uten produksjon'],
           stoppet:['#ff2d6f','stoppet'],ingen_kilde:['#56688a','ingen kilde']};
@@ -175,7 +183,23 @@ function drawStage(d,T){
       k.replace('_',' ')).join(' ')+
     '<br><span style="color:#7d90a8">utfall</span> '+
     Object.entries(c).filter(([,n])=>n).map(([k,n])=>
-      '<span style="color:'+OUT[k]+'">●</span> '+k+' '+n).join(' ');
+      '<span style="color:'+OUT[k]+'">●</span> '+(OUT_NAVN[k]||k)+' '+n).join(' ')+
+    dekningslinje(d.coverage);
+}
+
+/* Dekningen er en innvending mot alle de andre tallene, så den står sammen
+   med dem og ikke i en fotnote. Under 80 prosent er snittet regnet på de
+   handlene som overlevde, og det er ikke det samme som strategien. */
+function dekningslinje(k){
+  if(!k||!k.forsokt) return '';
+  const a=k.andel||0, f=a<0.5?'#ff2d6f':a<0.8?'#ffd60a':'#00ff9c';
+  let t='<br><span style="color:#7d90a8">dekning</span> '+
+    '<span style="color:'+f+'">'+Math.round(a*100)+'%</span> '+
+    '<span style="color:#7d90a8">'+k.oppgjort+' av '+k.forsokt+' med tall</span>';
+  if(k.mangler_sluttpris) t+=' <span style="color:#ff9f1c">uten sluttpris '+k.mangler_sluttpris+'</span>';
+  if(a<0.8) t+='<br><span style="color:#8aa0b8">snittet kan overvurdere: '+
+    'bare handlene som fikk en sluttpris er med</span>';
+  return t;
 }
 
 /* ---------- live activity ---------- */

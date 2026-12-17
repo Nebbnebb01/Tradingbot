@@ -55,7 +55,30 @@ def live_activity(events: Iterable[Event], limit: int = 40) -> list[dict[str, An
 
 #: Utfallene et basepar kan få. ``venter`` betyr at det ennå ikke er avgjort —
 #: det er ikke et utfall, og skal tegnes som et ufullstendig trinn.
-OUTCOMES = ("gevinst", "tap", "apen", "avvik", "avvist", "venter")
+#:
+#: ``avvist`` og ``avstaelse`` er begge et nei, men de er ikke samme nei.
+#: Et silingsledd som forkaster en kandidat sier at den ikke var verdt å se
+#: på. Et beslutningsledd som lar være å kjøpe har sett på den og valgt bort.
+#: Blandes de, ser en modell som avstår fra alt ut som et strengt filter.
+#:
+#: ``simulert`` er et regnestykke, ikke en handel: en sammenligning av hva
+#: som ville skjedd. Det skal aldri havne i resultatet.
+OUTCOMES = (
+    "gevinst",
+    "tap",
+    "apen",
+    "avvik",
+    "avvist",
+    "avstaelse",
+    "simulert",
+    "venter",
+)
+
+#: Utfall som er gjort opp med ekte penger — papirpenger, men ekte regnskap.
+SETTLED = ("gevinst", "tap")
+
+#: Trinnene der et nei er en avståelse og ikke en siling.
+DECISION_STAGES = ("beslutning", "utforelse")
 
 
 @dataclass
@@ -71,6 +94,7 @@ class Rung:
     outcome_seq: int = 0
     pnl: float | None = None
     reason: str = ""
+    simulated: bool = False
     touched_by: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
@@ -82,6 +106,7 @@ class Rung:
             "outcome_ts": self.outcome_ts,
             "pnl": self.pnl,
             "reason": self.reason,
+            "simulated": self.simulated,
             "touched_by": self.touched_by,
         }
 
@@ -139,7 +164,9 @@ def sequence(events: Iterable[Event]) -> list[Rung]:
             continue  # første utfall gjelder; senere hendelser endrer ikke historien
 
         if e.type == "reject":
-            r.outcome = "avvist"
+            # Hvem som sier nei avgjør hva slags nei det er.
+            st = stage_of(e.module)
+            r.outcome = "avstaelse" if st in DECISION_STAGES else "avvist"
             r.outcome_ts, r.outcome_seq = e.ts, e.seq
             r.reason = str(e.value.get("reason", ""))
         elif e.type == "anomaly":
@@ -148,13 +175,26 @@ def sequence(events: Iterable[Event]) -> list[Rung]:
             r.reason = str(e.value.get("reason", ""))
         elif e.type == "fill":
             side = e.value.get("side")
+            sim = bool(e.value.get("simulated"))
             if side == "sell":
                 pnl = e.value.get("pnl")
                 r.pnl = float(pnl) if pnl is not None else None
-                r.outcome = "gevinst" if (r.pnl or 0) > 0 else "tap"
+                r.simulated = sim
+                if sim:
+                    # Et regnestykke om hva som ville skjedd. Det får sitt
+                    # eget utfall, og holdes utenfor resultatet.
+                    r.outcome = "simulert"
+                elif r.pnl is None:
+                    # Solgt, men uten sluttpris. Det er et hull i dekningen,
+                    # ikke et resultat — og hullet skal være synlig.
+                    r.outcome = "avvik"
+                    r.reason = r.reason or "mangler sluttpris"
+                else:
+                    r.outcome = "gevinst" if r.pnl > 0 else "tap"
                 r.outcome_ts, r.outcome_seq = e.ts, e.seq
             elif side == "buy":
                 r.outcome = "apen"
+                r.simulated = sim
                 r.outcome_ts, r.outcome_seq = e.ts, e.seq
 
     # et kjøp som senere får salg: fanges fordi 'apen' ikke er endelig
@@ -163,7 +203,14 @@ def sequence(events: Iterable[Event]) -> list[Rung]:
         if r and r.outcome == "apen" and e.type == "fill" and e.value.get("side") == "sell":
             pnl = e.value.get("pnl")
             r.pnl = float(pnl) if pnl is not None else None
-            r.outcome = "gevinst" if (r.pnl or 0) > 0 else "tap"
+            r.simulated = bool(e.value.get("simulated"))
+            if r.simulated:
+                r.outcome = "simulert"
+            elif r.pnl is None:
+                r.outcome = "avvik"
+                r.reason = r.reason or "mangler sluttpris"
+            else:
+                r.outcome = "gevinst" if r.pnl > 0 else "tap"
             r.outcome_ts, r.outcome_seq = e.ts, e.seq
 
     return [rungs[k] for k in order]
@@ -174,6 +221,39 @@ def sequence_counts(rungs: Iterable[Rung]) -> dict[str, int]:
     for r in rungs:
         out[r.outcome] += 1
     return out
+
+
+def realized(rungs: Iterable[Rung]) -> list[Rung]:
+    """Baseparene som faktisk er gjort opp, med et tall å stå for.
+
+    Regelen står ett sted, slik at ingen visning kan summere noe annet.
+    """
+    return [r for r in rungs if r.outcome in SETTLED and not r.simulated]
+
+
+def coverage(rungs: Iterable[Rung]) -> dict[str, Any]:
+    """Hvor stor del av det som ble forsøkt, som endte med et tall.
+
+    Dette tallet er en innvending mot alle de andre. Et utvalg der bare de
+    handlene som fikk en sluttpris er med, overvurderer resultatet: de som
+    ikke fikk en, forsvant ofte fordi noe gikk galt. Står dekningen på
+    elleve prosent, sier gjennomsnittet mer om hvilke rader som overlevde
+    enn om strategien.
+    """
+    rs = list(rungs)
+    forsokt = [r for r in rs if r.outcome not in ("avvist", "avstaelse", "venter")]
+    oppgjort = realized(rs)
+    simulert = [r for r in rs if r.outcome == "simulert"]
+    mangler = [r for r in forsokt if r.outcome == "avvik" and r.pnl is None]
+    n = len(forsokt)
+    return {
+        "forsokt": n,
+        "oppgjort": len(oppgjort),
+        "simulert": len(simulert),
+        "mangler_sluttpris": len(mangler),
+        "apne": len([r for r in rs if r.outcome == "apen"]),
+        "andel": round(len(oppgjort) / n, 4) if n else None,
+    }
 
 
 # --------------------------------------------------------------------------
@@ -330,6 +410,7 @@ def summary(events: list[Event], now_ms: int) -> dict[str, Any]:
         "live": live_activity(events, 40),
         "sequence": [r.as_dict() for r in rungs],
         "counts": sequence_counts(rungs),
+        "coverage": coverage(rungs),
         "stages": stage_counters(events, now_ms),
         "modules": module_status(events, now_ms),
     }
